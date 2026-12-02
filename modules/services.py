@@ -548,9 +548,9 @@ def list_pyobs_packages() -> list[dict]:
     importlib.metadata -- pyobs-web-admin itself may run in a different environment than
     pyobs (see _pip_exec), so introspecting its own imports wouldn't reflect what pyobs
     actually has installed. Also includes any package -- pyobs-prefixed or not -- listed in
-    settings.PYOBS_MANAGED_PACKAGES, but only if it's actually installed: that setting can
-    extend which installed packages are shown/managed, never invent an entry for one that
-    isn't really there.
+    settings.PYOBS_MANAGED_PACKAGES, but only if it's actually installed: this function only
+    ever reports what pip reports. Managed packages that aren't installed are added by
+    get_package_overview (see _missing_managed_packages) for the Packages page only.
     """
     try:
         result = subprocess.run(
@@ -733,6 +733,7 @@ def _package_overview_entry(pkg: dict) -> dict:
             "latest_version": status["remote_commit"][:8] if status["remote_commit"] else None,
             "update_available": status["update_available"],
             "vcs": True,
+            "installed": True,
         }
     latest = _pypi_latest_version(pkg["name"], pkg["version"])
     return {
@@ -741,6 +742,51 @@ def _package_overview_entry(pkg: dict) -> dict:
         "latest_version": latest,
         "update_available": _is_update_available(pkg["version"], latest),
         "vcs": False,
+        "installed": True,
+    }
+
+
+def _managed_bare_name(spec: str) -> str:
+    """The package name as the operator spelled it in a PYOBS_MANAGED_PACKAGES entry, without
+    extras or URL: "pyobs-core[full]" -> "pyobs-core"."""
+    m = _PACKAGE_SPEC_RE.match(spec.strip())
+    return m.group(1) if m else spec
+
+
+def _missing_managed_packages(installed: list[dict]) -> list[tuple[str, bool]]:
+    """PYOBS_MANAGED_PACKAGES entries that pip doesn't report as installed, as (name as
+    spelled in the setting, is_vcs), in the order they're listed. Names are compared PEP 503-
+    normalized, like list_pyobs_packages does, so "pyobs_core[full]" counts as installed when
+    pip lists "pyobs-core".
+    """
+    present = {_normalize_package_name(p["name"]) for p in installed}
+    return [
+        (_managed_bare_name(spec.spec), spec.is_vcs)
+        for key, spec in _managed_package_specs().items()
+        if key not in present
+    ]
+
+
+def is_managed_package(name: str) -> bool:
+    """Whether `name` is listed in PYOBS_MANAGED_PACKAGES -- the operator-configured allow-list
+    that decides which not-yet-installed packages the Packages page may install."""
+    return _normalize_package_name(name) in _managed_package_specs()
+
+
+def _missing_overview_entry(item: tuple[str, bool]) -> dict:
+    """One get_package_overview() row for a managed package that isn't installed. A package
+    from a git/URL spec gets no latest version (the remote isn't queried for something that was
+    never installed); a PyPI one shows PyPI's latest stable release, if the lookup works.
+    """
+    name, is_vcs = item
+    latest = None if is_vcs else _pypi_latest_version(name, "0")
+    return {
+        "name": name,
+        "installed_version": None,
+        "latest_version": latest,
+        "update_available": False,
+        "vcs": is_vcs,
+        "installed": False,
     }
 
 
@@ -751,10 +797,13 @@ def get_package_overview() -> list[dict]:
     this page's whole point is showing every pyobs-* package at once.
     """
     installed = list_pyobs_packages()
-    if not installed:
+    missing = _missing_managed_packages(installed)
+    if not installed and not missing:
         return []
-    with ThreadPoolExecutor(max_workers=min(8, len(installed))) as pool:
-        return list(pool.map(_package_overview_entry, installed))
+    with ThreadPoolExecutor(max_workers=min(8, len(installed) + len(missing))) as pool:
+        rows = list(pool.map(_package_overview_entry, installed))
+        rows += list(pool.map(_missing_overview_entry, missing))
+    return rows
 
 
 def build_package_version_matrix(per_host: list[tuple[str, list[dict]]]) -> dict:
@@ -778,6 +827,8 @@ def build_package_version_matrix(per_host: list[tuple[str, list[dict]]]) -> dict
     by_package: dict[str, dict[str, dict]] = {}
     for host_name, packages in per_host:
         for pkg in packages:
+            if pkg.get("installed", True) is False:
+                continue  # listed in PYOBS_MANAGED_PACKAGES but not installed there: absent for this matrix
             by_package.setdefault(pkg["name"], {})[host_name] = pkg
 
     rows = []
@@ -792,7 +843,7 @@ def build_package_version_matrix(per_host: list[tuple[str, list[dict]]]) -> dict
     return {"hosts": host_names, "packages": rows}
 
 
-def _build_update_args(name: str, installed_version: str) -> list[str]:
+def _build_update_args(name: str, installed_version: str | None) -> list[str]:
     """Builds the `pip install --upgrade <spec>` argv for `name` in pyobs's own environment
     (_pip_exec), where <spec> is name itself unless PYOBS_MANAGED_PACKAGES configures a fuller
     spec for it (see _install_spec_for). Callers (update_package_start) must already have checked
@@ -813,14 +864,18 @@ def _build_update_args(name: str, installed_version: str) -> list[str]:
     aren't re-examined for a newer prerelease of their own just because this install allows
     prereleases in general.
 
+    installed_version is None for a managed package that isn't installed yet: this is then a plain
+    install, without --pre and without the --force-reinstall --no-deps a git package gets for a
+    refresh (--no-deps would skip the dependencies a first install needs).
+
     Raises ValueError if name isn't a managed package -- defense in depth, see above.
     """
     if not re.match(r"^pyobs[A-Za-z0-9_.-]*$", name, re.IGNORECASE) and _normalize_package_name(name) not in _managed_package_specs():
         raise ValueError(f"Refusing to update unmanaged package: {name!r}")
     args = [_pip_exec(), "install", "--upgrade", "--upgrade-strategy=only-if-needed", "--no-input"]
-    if _is_prerelease(installed_version):
+    if installed_version is not None and _is_prerelease(installed_version):
         args.append("--pre")
-    if _is_vcs_managed(name):
+    if installed_version is not None and _is_vcs_managed(name):
         # For a git+ URL, pip's own upgrade check only compares against the version it computed
         # at install time and has no way to notice the remote has moved on -- it silently treats
         # "already installed" as satisfying the requirement, so Update would otherwise no-op
@@ -907,9 +962,10 @@ def _read_pkg_update_lock() -> dict | None:
         return None
 
 
-def update_package_start(name: str, installed_version: str) -> tuple[bool, str]:
+def update_package_start(name: str, installed_version: str | None) -> tuple[bool, str]:
     """Starts `pip install --upgrade` for name detached from this request and returns
-    immediately. See the module comment above for the on-disk job-state design.
+    immediately (this also installs a managed package that isn't installed yet, with
+    installed_version None). See the module comment above for the on-disk job-state design.
     """
     _run_dir().mkdir(parents=True, exist_ok=True)
     flock_fd = os.open(_pkg_update_lock_flock_file(), os.O_CREAT | os.O_RDWR)

@@ -57,7 +57,10 @@ function pkgRow(pkg) {
 
   const instTd = document.createElement('td');
   instTd.className = 'text-secondary';
-  instTd.textContent = (pkg.vcs && pkg.version) ? `${pkg.installed_version} (${pkg.version})` : pkg.installed_version;
+  const notInstalled = pkg.installed === false;
+  instTd.textContent = notInstalled
+    ? '—'
+    : (pkg.vcs && pkg.version) ? `${pkg.installed_version} (${pkg.version})` : pkg.installed_version;
 
   const latestTd = document.createElement('td');
   latestTd.className = 'text-secondary';
@@ -69,7 +72,10 @@ function pkgRow(pkg) {
 
   const statusTd = document.createElement('td');
   const badge = document.createElement('span');
-  if (pkg.latest_version === null) {
+  if (notInstalled) {
+    badge.className = 'badge bg-secondary';
+    badge.textContent = 'not installed';
+  } else if (pkg.latest_version === null) {
     badge.className = 'badge bg-secondary';
     badge.textContent = 'unknown';
   } else if (pkg.update_available) {
@@ -90,15 +96,21 @@ function pkgRow(pkg) {
   const actionTd = document.createElement('td');
   actionTd.className = 'text-end';
   const btn = document.createElement('button');
-  btn.className = 'btn btn-sm btn-outline-primary';
+  btn.className = notInstalled ? 'btn btn-sm btn-primary' : 'btn btn-sm btn-outline-primary';
+  // An install is a deliberate act: "Update all" skips these (see data-install in the selectors below).
+  if (notInstalled) {
+    btn.dataset.install = '1';
+  }
   // A vcs package whose remote lookup failed (latest_version === null) leaves
   // update_available false with no way to tell "confirmed current" from "unknown" --
   // keep the manual reinstall option available in that case rather than locking the
   // user out of ever forcing an update just because the one-off remote check failed.
-  btn.disabled = pkg.vcs ? (pkg.latest_version !== null && !pkg.update_available) : !pkg.update_available;
-  btn.innerHTML = pkg.vcs
-    ? '<i class="bi bi-arrow-repeat"></i> Reinstall'
-    : '<i class="bi bi-cloud-arrow-down"></i> Update';
+  btn.disabled = notInstalled ? false : pkg.vcs ? (pkg.latest_version !== null && !pkg.update_available) : !pkg.update_available;
+  btn.innerHTML = notInstalled
+    ? '<i class="bi bi-download"></i> Install'
+    : pkg.vcs
+      ? '<i class="bi bi-arrow-repeat"></i> Reinstall'
+      : '<i class="bi bi-cloud-arrow-down"></i> Update';
   btn.onclick = () => updatePackage(pkg.name, btn);
   actionTd.appendChild(btn);
 
@@ -107,7 +119,7 @@ function pkgRow(pkg) {
 }
 
 function updateBulkButtonState() {
-  const count = document.querySelectorAll('#packages-tbody button:not(:disabled)').length;
+  const count = document.querySelectorAll('#packages-tbody button:not(:disabled):not([data-install])').length;
   document.getElementById('update-all-count').textContent = count;
   document.getElementById('btn-update-all').disabled = count === 0;
 }
@@ -225,9 +237,13 @@ async function resumeUpdateIfActive() {
 }
 
 async function updatePackage(name, btn) {
+  const installing = Boolean(btn.dataset.install);
+  if (installing && !confirm(`Install ${name} into the pyobs environment?\n\nThis runs pip install with the entry from PYOBS_MANAGED_PACKAGES, including its dependencies.`)) {
+    return;
+  }
   btn.disabled = true;
   const original = btn.innerHTML;
-  btn.innerHTML = '<span class="spinner-border spinner-border-sm"></span> Updating…';
+  btn.innerHTML = `<span class="spinner-border spinner-border-sm"></span> ${installing ? 'Installing' : 'Updating'}…`;
   try {
     const resp = await fetch(`/api/packages/${encodeURIComponent(name)}/update/`, {
       method: 'POST',
@@ -235,7 +251,7 @@ async function updatePackage(name, btn) {
     });
     const data = await resp.json();
     if (!data.ok) {
-      alert(`Failed to update ${name}:\n${data.message || data.error || 'unknown error'}`);
+      alert(`Failed to ${installing ? 'install' : 'update'} ${name}:\n${data.message || data.error || 'unknown error'}`);
       btn.disabled = false;
       btn.innerHTML = original;
       return;
@@ -244,7 +260,7 @@ async function updatePackage(name, btn) {
     document.getElementById('update-panel-log').textContent = '(starting…)';
     pollUpdateStatus();
   } catch (e) {
-    alert(`Failed to update ${name}: ${e}`);
+    alert(`Failed to ${installing ? 'install' : 'update'} ${name}: ${e}`);
     btn.disabled = false;
     btn.innerHTML = original;
   }
@@ -306,7 +322,7 @@ async function updateAllPackages() {
     }
 
     const queue = [...document.querySelectorAll('#packages-tbody tr[data-package]')]
-      .filter(row => !row.querySelector('button').disabled)
+      .filter(row => !row.querySelector('button').disabled && !row.querySelector('button').dataset.install)
       .map(row => row.dataset.package);
     if (!queue.length) {
       return;

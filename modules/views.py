@@ -994,9 +994,18 @@ def api_package_update(request, name: str):
     # version it needs to decide whether to allow pre-releases, from the same lookup, rather
     # than a second pip subprocess call to re-derive it.
     installed = {p["name"]: p["version"] for p in services.list_pyobs_packages()}
-    if name not in installed:
-        return JsonResponse({"ok": False, "error": f"{name!r} is not an installed pyobs-* package"}, status=404)
-    ok, message = services.update_package_start(name, installed[name])
+    if name in installed:
+        installed_version = installed[name]
+    elif services.is_managed_package(name):
+        # Listed in PYOBS_MANAGED_PACKAGES but not installed yet: the Packages page offers Install.
+        # The operator-configured list is the allow-list, so this still can't install an arbitrary name.
+        installed_version = None
+    else:
+        return JsonResponse(
+            {"ok": False, "error": f"{name!r} is neither an installed pyobs-* package nor listed in PYOBS_MANAGED_PACKAGES"},
+            status=404,
+        )
+    ok, message = services.update_package_start(name, installed_version)
     return JsonResponse({"ok": ok, "message": message})
 
 
