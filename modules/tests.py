@@ -3040,6 +3040,7 @@ class GetPackageOverviewVcsTests(unittest.TestCase):
             "latest_version": None,
             "update_available": False,
             "vcs": True,
+            "installed": True,
         }])
 
     @patch("modules.services._pypi_latest_version")
@@ -3087,6 +3088,69 @@ class ListPyobsPackagesManagedTests(unittest.TestCase):
         self.assertEqual(names, {"pyobs-core"})
 
 
+class GetPackageOverviewMissingTests(unittest.TestCase):
+    """A PYOBS_MANAGED_PACKAGES entry pip doesn't report as installed gets a row of its own
+    (installed False) so the Packages page can offer to install it."""
+
+    @patch("modules.services._pypi_latest_version", return_value="2.0.2")
+    @patch("modules.services.list_pyobs_packages")
+    def test_missing_pypi_package_listed_with_latest_version(self, mock_list, mock_latest):
+        mock_list.return_value = [{"name": "pyobs-core", "version": "2.36.1"}]
+        mock_latest.side_effect = lambda name, installed: "2.36.1" if name == "pyobs-core" else "2.0.2"
+        with override_settings(PYOBS_MANAGED_PACKAGES=["pyobs-core[full]", "pyobs-allsky-cloudcover"]):
+            overview = services.get_package_overview()
+        missing = [row for row in overview if not row["installed"]]
+        self.assertEqual(missing, [{
+            "name": "pyobs-allsky-cloudcover",
+            "installed_version": None,
+            "latest_version": "2.0.2",
+            "update_available": False,
+            "vcs": False,
+            "installed": False,
+        }])
+        mock_latest.assert_any_call("pyobs-allsky-cloudcover", "0")
+        self.assertTrue(all(row["installed"] for row in overview if row["name"] == "pyobs-core"))
+
+    @patch("modules.services._pypi_latest_version")
+    @patch("modules.services.list_pyobs_packages")
+    def test_missing_vcs_package_has_no_lookup(self, mock_list, mock_latest):
+        mock_list.return_value = []
+        entry = "pyobs-iagvt[gui] @ git+https://gitlab.gwdg.de/iagvt/pyobs-iagvt.git"
+        with override_settings(PYOBS_MANAGED_PACKAGES=[entry]):
+            overview = services.get_package_overview()
+        mock_latest.assert_not_called()
+        self.assertEqual(len(overview), 1)
+        self.assertEqual((overview[0]["name"], overview[0]["vcs"], overview[0]["installed"]), ("pyobs-iagvt", True, False))
+        self.assertIsNone(overview[0]["latest_version"])
+
+    @patch("modules.services._pypi_latest_version", return_value="2.36.1")
+    @patch("modules.services.list_pyobs_packages")
+    def test_installed_package_is_not_listed_twice(self, mock_list, _mock_latest):
+        # spelled with an underscore and an extra in the setting, hyphenated in pip's own list
+        mock_list.return_value = [{"name": "pyobs-core", "version": "2.36.1"}]
+        with override_settings(PYOBS_MANAGED_PACKAGES=["pyobs_core[full]"]):
+            overview = services.get_package_overview()
+        self.assertEqual([row["name"] for row in overview], ["pyobs-core"])
+
+    @patch("modules.services.list_pyobs_packages", return_value=[])
+    def test_nothing_installed_nothing_managed_is_empty(self, _mock_list):
+        with override_settings(PYOBS_MANAGED_PACKAGES=[]):
+            self.assertEqual(services.get_package_overview(), [])
+
+    def test_is_managed_package_normalizes_the_name(self):
+        with override_settings(PYOBS_MANAGED_PACKAGES=["pyobs-allsky-cloudcover"]):
+            self.assertTrue(services.is_managed_package("pyobs_allsky_cloudcover"))
+            self.assertFalse(services.is_managed_package("some-random-package"))
+
+    def test_matrix_treats_a_missing_package_as_absent(self):
+        installed = {"name": "pyobs-core", "installed_version": "2.36.1", "latest_version": "2.36.1",
+                     "update_available": False, "vcs": False, "installed": True}
+        missing = {"name": "pyobs-allsky-cloudcover", "installed_version": None, "latest_version": "2.0.2",
+                   "update_available": False, "vcs": False, "installed": False}
+        matrix = services.build_package_version_matrix([("localhost", [installed, missing])])
+        self.assertEqual([row["name"] for row in matrix["packages"]], ["pyobs-core"])
+
+
 class BuildUpdateArgsManagedTests(unittest.TestCase):
     def test_uses_configured_extras_spec_in_pip_args(self):
         with override_settings(PYOBS_MANAGED_PACKAGES=["pyobs-core[full]"]):
@@ -3097,6 +3161,23 @@ class BuildUpdateArgsManagedTests(unittest.TestCase):
         with override_settings(PYOBS_MANAGED_PACKAGES=["my-custom-driver"]):
             args = services._build_update_args("my-custom-driver", "1.0.0")
         self.assertEqual(args[-1], "my-custom-driver")
+
+    def test_first_install_of_a_missing_package_is_a_plain_install(self):
+        entry = "pyobs-iagvt[gui] @ git+https://gitlab.gwdg.de/iagvt/pyobs-iagvt.git"
+        with override_settings(PYOBS_MANAGED_PACKAGES=[entry]):
+            args = services._build_update_args("pyobs-iagvt", None)
+        self.assertEqual(args[-1], entry)
+        # --no-deps would skip the dependencies a first install needs; --pre is for refreshing a pre-release
+        self.assertNotIn("--no-deps", args)
+        self.assertNotIn("--force-reinstall", args)
+        self.assertNotIn("--pre", args)
+
+    def test_refreshing_an_installed_vcs_package_still_forces_reinstall(self):
+        entry = "pyobs-iagvt @ git+https://gitlab.gwdg.de/iagvt/pyobs-iagvt.git"
+        with override_settings(PYOBS_MANAGED_PACKAGES=[entry]):
+            args = services._build_update_args("pyobs-iagvt", "2.6.3")
+        self.assertIn("--force-reinstall", args)
+        self.assertIn("--no-deps", args)
 
     def test_unmanaged_non_pyobs_package_is_refused(self):
         with override_settings(PYOBS_MANAGED_PACKAGES=[]):
@@ -3880,6 +3961,27 @@ class ApiPackageUpdateViewsTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         mock_start.assert_called_once_with("pyobs-core", "1.54.0")
         self.assertEqual(json.loads(response.content), {"ok": True, "message": "Started updating pyobs-core"})
+
+    @patch("modules.services.update_package_start")
+    @patch("modules.services.list_pyobs_packages", return_value=[])
+    def test_api_package_update_installs_a_managed_package_that_is_missing(self, _mock_list, mock_start):
+        mock_start.return_value = (True, "Started updating pyobs-allsky-cloudcover")
+        request = self.factory.post("/api/packages/pyobs-allsky-cloudcover/update/")
+        request.session = {}
+        with override_settings(PYOBS_MANAGED_PACKAGES=["pyobs-allsky-cloudcover"]):
+            response = views.api_package_update(request, "pyobs-allsky-cloudcover")
+        self.assertEqual(response.status_code, 200)
+        mock_start.assert_called_once_with("pyobs-allsky-cloudcover", None)
+
+    @patch("modules.services.update_package_start")
+    @patch("modules.services.list_pyobs_packages", return_value=[])
+    def test_api_package_update_still_refuses_an_unlisted_package(self, _mock_list, mock_start):
+        request = self.factory.post("/api/packages/some-random-package/update/")
+        request.session = {}
+        with override_settings(PYOBS_MANAGED_PACKAGES=["pyobs-allsky-cloudcover"]):
+            response = views.api_package_update(request, "some-random-package")
+        self.assertEqual(response.status_code, 404)
+        mock_start.assert_not_called()
 
     @patch("modules.services.get_package_update_status")
     def test_api_package_update_status_returns_service_dict(self, mock_status):

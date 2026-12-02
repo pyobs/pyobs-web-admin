@@ -198,14 +198,17 @@ Packages
    * - GET
      - ``/api/packages/``
      - ``{"packages": [{"name", "installed_version", "latest_version", "update_available",
-       "vcs"}, ...]}`` for every installed ``pyobs-*`` package (plus anything listed in
-       ``PYOBS_MANAGED_PACKAGES``). ``latest_version`` is ``null`` and ``vcs`` is ``true``
-       for a git/URL-installed package (no PyPI lookup is attempted for those).
+       "vcs", "installed"}, ...]}`` for every installed ``pyobs-*`` package (plus anything listed
+       in ``PYOBS_MANAGED_PACKAGES``). ``latest_version`` is ``null`` and ``vcs`` is ``true``
+       for a git/URL-installed package (no PyPI lookup is attempted for those). A
+       ``PYOBS_MANAGED_PACKAGES`` entry that isn't installed is included with ``installed``
+       ``false`` and ``installed_version`` ``null``.
    * - POST
      - ``/api/packages/<name>/update/``
-     - Upgrades one package via ``pip install --upgrade``. ``{"ok": bool, "message":
-       "..."}``. 404 if ``name`` isn't actually installed (this endpoint refuses to install
-       an arbitrary new package).
+     - Upgrades one package via ``pip install --upgrade``, or installs it if it is listed in
+       ``PYOBS_MANAGED_PACKAGES`` but not installed. ``{"ok": bool, "message": "..."}``. 404 if
+       ``name`` is neither installed nor listed there (this endpoint refuses to install an
+       arbitrary new package).
 
 ejabberd -- fleet-shared status/users (no host-awareness)
 **********************************************************

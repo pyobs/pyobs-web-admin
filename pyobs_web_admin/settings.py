@@ -150,15 +150,18 @@ PYOBS_LOG_LEVEL = "info"
 
 # Packages page (see modules/services.py's "Package management" section): what's actually
 # installed (via `pip list`) is always the primary source of truth for which pyobs-*
-# packages exist and what version they're at -- this setting never invents an entry for a
-# package that isn't really installed. It's only for two things pip's installed-environment
-# metadata has no other way to recover:
+# packages exist and what version they're at. This setting is for things pip's
+# installed-environment metadata has no other way to recover, and for packages to install:
 #   - Extras: pip never records which extras (if any) a package was originally installed
 #     with, so a bare "pyobs-core" upgrade would silently drop a "[full]" extra forever.
 #     List "pyobs-core[full]" here and future upgrades keep using that same spec.
 #   - Non-"pyobs"-prefixed packages: list a bare name (e.g. "my-custom-driver") to have it
 #     show up on the Packages page and be upgradable through it too, alongside the pyobs-*
 #     packages it always already covers.
+#   - Packages that aren't installed yet: an entry that pip doesn't report as installed is
+#     shown on the Packages page as "not installed" with an Install button (pip install of
+#     exactly that entry), so this list is also the allow-list of what the page may install.
+#     It installs into pyobs's own environment, with that package's dependencies.
 #   - Git/URL-installed packages: a PEP 508 direct reference, e.g.
 #     "pyobs-iagvt[gui] @ git+https://gitlab.example.org/iagvt/pyobs-iagvt.git", for a
 #     package that isn't published on PyPI at all. The Packages page skips the (futile)

@@ -9,6 +9,13 @@ Entries for releases before this file existed were generated from commit subject
 
 ## [Unreleased]
 
+### Added
+
+- Packages page: an entry in `PYOBS_MANAGED_PACKAGES` that is not installed is listed as "not installed" with an
+  Install button (`pip install` of exactly that entry, after a confirmation). "Update all" skips it. The update
+  endpoint accepts such a package; it still refuses a name that is neither installed nor listed. A host's package
+  list in the fleet overview does not count it as installed.
+
 ## [2.5.1] - 2026-11-27
 
 - Dashboard: loading overlay over the module table until the first status response is in. Start All, Restart All and
