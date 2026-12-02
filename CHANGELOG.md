@@ -9,6 +9,8 @@ Entries for releases before this file existed were generated from commit subject
 
 ## [Unreleased]
 
+## [2.6.0] - 2026-12-02
+
 ### Added
 
 - Packages page: an entry in `PYOBS_MANAGED_PACKAGES` that is not installed is listed as "not installed" with an
