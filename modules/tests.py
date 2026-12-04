@@ -4,6 +4,7 @@ import json
 import os
 import re
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -2271,6 +2272,179 @@ class PyobsCoreVersionTests(unittest.TestCase):
         )
         mock_run.return_value = self._mock_pip_list([{"name": "pyobs-core", "version": "2.0.0.dev41"}])
         self.assertEqual(services.pyobs_core_version(), Version("2.0.0.dev41"))
+
+
+# ── control socket ────────────────────────────────────────────────────────────
+
+class _FakeModuleSocket:
+    """A module's control socket. With reply None, it takes requests and never answers."""
+
+    def __init__(self, path: Path, reply: dict | None):
+        self.reply = reply
+        self.requests: list[dict] = []
+        self._socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self._socket.bind(str(path))
+        self._socket.listen()
+        if reply is not None:
+            threading.Thread(target=self._serve, daemon=True).start()
+
+    def _serve(self):
+        while True:
+            try:
+                connection, _ = self._socket.accept()
+            except OSError:
+                return
+            with connection:
+                self.requests.append(json.loads(connection.makefile().readline()))
+                connection.sendall(json.dumps(self.reply).encode() + b"\n")
+
+    def close(self):
+        try:
+            self._socket.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        self._socket.close()
+
+
+class ControlStatusTests(unittest.TestCase):
+    """What a running module says on its control socket, and what web-admin takes from it. A module that restarts
+    itself (pyobs-core >= 2.37) keeps its PID, so versions, uptime and config drift need its own start time."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.tmp_path = Path(self.tmp.name)
+        (self.tmp_path / "run").mkdir()
+        (self.tmp_path / "config").mkdir()
+        self.config_file = self.tmp_path / "config" / "camera.yaml"
+        self.config_file.write_text("class: x\n")
+        (self.tmp_path / "run" / "camera.pid").write_text(str(os.getpid()))
+        self._settings = override_settings(
+            PYOBS_CONFIG_DIR=str(self.tmp_path / "config"), PYOBS_RUN_DIR=str(self.tmp_path / "run"),
+            PYOBS_LOG_BACKEND="file", PYOBS_CONFIG_GIT_ENABLED=False,
+        )
+        self._settings.enable()
+        self.addCleanup(self._settings.disable)
+        self.addCleanup(self.tmp.cleanup)
+        mode = patch.object(services, "_systemd_mode", return_value=False)
+        mode.start()
+        self.addCleanup(mode.stop)
+        services._module_versions_cache.clear()
+        self.addCleanup(services._module_versions_cache.clear)
+        services._process_cache.clear()
+
+    def _serve(self, reply: dict | None, name: str = "camera") -> _FakeModuleSocket:
+        server = _FakeModuleSocket(self.tmp_path / "run" / f"{name}.sock", reply)
+        self.addCleanup(server.close)
+        return server
+
+    @staticmethod
+    def _reply(start_time: float, core: str | None = "2.37.2") -> dict:
+        return {"ok": True, "start_time": start_time, "packages": {"pyobs-core": core} if core else {}}
+
+    def test_status_from_socket(self):
+        server = self._serve(self._reply(1000.0))
+        self.assertEqual(services.get_control_status("camera"), self._reply(1000.0))
+        self.assertEqual(server.requests, [{"command": "status"}])
+
+    def test_deactivated_module_uses_socket_of_active_name(self):
+        self._serve(self._reply(1000.0))
+        self.assertEqual(services.get_control_status("_camera"), self._reply(1000.0))
+
+    def test_no_socket(self):
+        self.assertIsNone(services.get_control_status("camera"))
+
+    def test_stale_socket(self):
+        self._serve(None).close()
+        self.assertIsNone(services.get_control_status("camera"))
+
+    def test_not_running_module_is_not_asked(self):
+        server = self._serve(self._reply(1000.0))
+        (self.tmp_path / "run" / "camera.pid").unlink()
+        self.assertIsNone(services.get_control_status("camera"))
+        self.assertEqual(server.requests, [])
+
+    def test_invalid_reply(self):
+        self._serve([1, 2])  # type: ignore[arg-type]
+        self.assertIsNone(services.get_control_status("camera"))
+
+    def test_hanging_sockets_are_asked_in_parallel(self):
+        names = ["camera", "dome", "roof"]
+        for name in names:
+            (self.tmp_path / "run" / f"{name}.pid").write_text(str(os.getpid()))
+            self._serve(None, name)
+        with patch.object(services, "_CONTROL_TIMEOUT", 0.5):
+            start = time.monotonic()
+            statuses = services.get_control_statuses(names)
+        self.assertLess(time.monotonic() - start, 1.2)
+        self.assertEqual(statuses, {name: {"ok": False, "error": "no answer"} for name in names})
+
+    def test_restart_with_same_pid_updates_versions(self):
+        self.assertEqual(
+            services.get_module_versions("camera", self._reply(1000.0, "2.37.1")), {"pyobs-core": "2.37.1"}
+        )
+        self.assertEqual(
+            services.get_module_versions("camera", self._reply(2000.0, "2.37.2")), {"pyobs-core": "2.37.2"}
+        )
+
+    @patch("modules.services._get_module_versions_file")
+    def test_restarted_module_without_packages_yet_is_unknown(self, mock_log):
+        # the log still ends with the line of the program before the restart
+        mock_log.return_value = {"pyobs-core": "2.37.1"}
+        self.assertIsNone(services.get_module_versions("camera", self._reply(2000.0, core=None)))
+        self.assertEqual(
+            services.get_module_versions("camera", self._reply(2000.0, "2.37.2")), {"pyobs-core": "2.37.2"}
+        )
+        mock_log.assert_not_called()
+
+    @patch("modules.services._get_module_versions_file")
+    def test_hanging_module_keeps_known_versions(self, mock_log):
+        services.get_module_versions("camera", self._reply(1000.0, "2.37.1"))
+        no_answer = {"ok": False, "error": "no answer"}
+        self.assertEqual(services.get_module_versions("camera", no_answer), {"pyobs-core": "2.37.1"})
+        mock_log.assert_not_called()
+
+    @patch("modules.services._get_module_versions_file", return_value={"pyobs-core": "2.36.0"})
+    def test_without_socket_versions_come_from_log(self, mock_log):
+        for _ in range(2):
+            self.assertEqual(services.get_module_versions("camera", None), {"pyobs-core": "2.36.0"})
+        mock_log.assert_called_once()
+
+    def test_uptime_from_start_time(self):
+        stats = services.get_module_stats("camera", self._reply(time.time() - 100.0))
+        self.assertIn(stats["uptime_seconds"], (99, 100, 101))
+
+    def test_uptime_without_socket_from_process(self):
+        expected = time.time() - psutil.Process().create_time()
+        self.assertAlmostEqual(services.get_module_stats("camera")["uptime_seconds"], expected, delta=2)
+
+    def _snapshot(self, content: bytes, mtime: float) -> Path:
+        snap = self.tmp_path / "run" / "camera.config.sha256"
+        snap.write_text(hashlib.sha256(content).hexdigest())
+        os.utime(snap, (mtime, mtime))
+        return snap
+
+    def test_restart_loads_changed_config(self):
+        now = time.time()
+        snap = self._snapshot(b"class: old\n", now - 1000)
+        os.utime(self.config_file, (now - 500, now - 500))
+        self.assertFalse(services.config_stale("camera", self._reply(now - 100)))
+        # the snapshot is that of the new start now, so a touch doesn't count as a change
+        os.utime(self.config_file, (now + 10, now + 10))
+        self.assertFalse(services.config_stale("camera", self._reply(now - 100)))
+        self.assertEqual(snap.read_text(), hashlib.sha256(self.config_file.read_bytes()).hexdigest())
+
+    def test_config_changed_after_restart(self):
+        now = time.time()
+        # changed back to what it was at the first start, after the module restarted with something else
+        self._snapshot(self.config_file.read_bytes(), now - 1000)
+        os.utime(self.config_file, (now - 10, now - 10))
+        self.assertTrue(services.config_stale("camera", self._reply(now - 100)))
+
+    def test_config_compared_by_content_without_restart(self):
+        now = time.time()
+        self._snapshot(b"class: old\n", now - 100)
+        os.utime(self.config_file, (now - 500, now - 500))
+        self.assertTrue(services.config_stale("camera", self._reply(now - 101)))
 
 
 # ── get_module_versions / stale_packages ───────────────────────────────────────
@@ -5153,6 +5327,17 @@ class SystemdModeTests(unittest.TestCase):
         self.assertEqual(services.get_module_info("roof")["mode"], "pid")
         with patch.object(services, "_systemd_mode", return_value=False):
             self.assertEqual(services.get_module_info("camera"), {})
+
+    def test_control_status_from_pyobsd(self):
+        self.status["camera"]["control"] = {"ok": True, "start_time": 1000.0, "packages": {"pyobs-core": "2.37.2"}}
+        statuses = services.get_control_statuses(["camera", "_dome"])
+        self.assertEqual(statuses, {"camera": self.status["camera"]["control"], "_dome": None})
+        self.assertEqual(self.calls, [["status", "--json"]])
+
+    def test_versions_after_restart_with_same_pid(self):
+        for start_time, version in ((1000.0, "2.37.1"), (2000.0, "2.37.2")):
+            control_status = {"ok": True, "start_time": start_time, "packages": {"pyobs-core": version}}
+            self.assertEqual(services.get_module_versions("camera", control_status), {"pyobs-core": version})
 
     def test_status_is_cached_for_one_poll(self):
         for name in ("camera", "_dome", "roof"):

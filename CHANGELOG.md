@@ -9,6 +9,12 @@ Entries for releases before this file existed were generated from commit subject
 
 ## [Unreleased]
 
+### Fixed
+
+- A module that restarts itself (pyobs-core 2.37 or newer, e.g. by `pyobsd restart`) keeps its process ID. Its packages
+  no longer stay flagged as outdated after that, and in PID-file mode its uptime and the "config changed" flag are those
+  of the restart. web-admin asks the running module on its control socket for this.
+
 ## [2.6.0] - 2026-12-02
 
 ### Added

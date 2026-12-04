@@ -22,7 +22,7 @@ from django.conf import settings
 from packaging.version import InvalidVersion, Version
 from ruamel.yaml import YAML as _RuamelYAML
 
-from modules import systemd_mode
+from modules import control, systemd_mode
 from modules.pyobs_config import pre_process_yaml
 
 _LOG_LEVEL_RE = re.compile(r'\[(DEBUG|INFO|WARNING|ERROR|CRITICAL)\]')
@@ -1121,6 +1121,48 @@ def _read_stop_deadline(name: str) -> float | None:
         return None
 
 
+# ── Control socket ──────────────────────────────────────────────────────────
+#
+# A running module (pyobs-core >= 2.37) answers on "<run dir>/<name>.sock". It can restart itself in the same process,
+# so only its own "start_time" tells a restart apart, the PID and the process's start time don't change.
+
+_CONTROL_TIMEOUT = 1.0
+
+
+def _control_socket(name: str) -> Path:
+    return _run_dir() / f"{_active_name(name)}{control.SOCKET_SUFFIX}"
+
+
+def get_control_status(name: str) -> dict[str, Any] | None:
+    """What a running module says about itself on its control socket. None if it can't be asked (not running, older
+    pyobs-core, or no access), {"ok": False, ...} if it doesn't answer."""
+    if _systemd_mode():
+        return systemd_mode.get_control_status(name)
+    pid = _read_pid(name)
+    if pid is None or not _is_alive(pid):
+        return None
+    try:
+        return control.request(_control_socket(name), "status", timeout=_CONTROL_TIMEOUT)
+    except TimeoutError:
+        return {"ok": False, "error": "no answer"}
+    except (OSError, ValueError):
+        return None
+
+
+def get_control_statuses(names: list[str]) -> dict[str, dict[str, Any] | None]:
+    """get_control_status() for several modules at once, so that modules that don't answer add up to one timeout."""
+    if not names:
+        return {}
+    with ThreadPoolExecutor(max_workers=len(names)) as pool:
+        return dict(zip(names, pool.map(get_control_status, names)))
+
+
+def _start_time_of(control_status: dict[str, Any] | None) -> float | None:
+    """Epoch seconds of the module's last start or restart, None if unknown."""
+    start_time = (control_status or {}).get("start_time")
+    return float(start_time) if isinstance(start_time, int | float) else None
+
+
 # ── Config drift ──────────────────────────────────────────────────────────────
 #
 # Modules load their YAML config once at startup and never hot-reload it, so there's no way to
@@ -1141,8 +1183,8 @@ def _hash_config(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def config_stale(name: str) -> bool | None:
-    """Whether name's on-disk config has changed since the running process last started.
+def config_stale(name: str, control_status: dict[str, Any] | None = None) -> bool | None:
+    """Whether name's on-disk config has changed since the running module last started or restarted.
 
     None means unknown, not "fresh" -- either the module was never snapshotted (started before
     this feature shipped, or its run dir was cleared) or its config file is currently missing.
@@ -1158,6 +1200,14 @@ def config_stale(name: str) -> bool | None:
         return None
     try:
         snapshot = snap_file.read_text().strip()
+        start_time = _start_time_of(control_status)
+        if start_time is not None and start_time > snap_file.stat().st_mtime:
+            # the module started again since the snapshot, e.g. by a restart of its own or by pyobsd
+            if config_file.stat().st_mtime > start_time:
+                return True
+            # unchanged since then, so this is the snapshot of that start, and a later touch doesn't count
+            snapshot = _hash_config(config_file)
+            snap_file.write_text(snapshot)
     except OSError:
         return None
     return snapshot != _hash_config(config_file)
@@ -1313,7 +1363,7 @@ def _remove_run_files(name: str) -> None:
 _process_cache: dict[str, psutil.Process] = {}
 
 
-def get_module_stats(name: str) -> dict | None:
+def get_module_stats(name: str, control_status: dict[str, Any] | None = None) -> dict | None:
     if _systemd_mode():
         return systemd_mode.get_module_stats(name)
     pid = _read_pid(name)
@@ -1327,7 +1377,7 @@ def get_module_stats(name: str) -> dict | None:
             _process_cache[name] = proc
         cpu = proc.cpu_percent(interval=None)
         mem = proc.memory_info().rss / 1024 / 1024
-        uptime = int(time.time() - proc.create_time())
+        uptime = int(time.time() - (_start_time_of(control_status) or proc.create_time()))
         return {"pid": pid, "cpu_percent": round(cpu, 1), "memory_mb": round(mem, 1), "uptime_seconds": uptime}
     except psutil.NoSuchProcess:
         _process_cache.pop(name, None)
@@ -1393,17 +1443,16 @@ def _get_module_versions_journald(name: str, since_create_time: float) -> dict[s
     return versions or None
 
 
-_module_versions_cache: dict[str, tuple[int, dict[str, str]]] = {}
+# per module: (PID, start time from the control socket or None), versions
+_module_versions_cache: dict[str, tuple[tuple[int, float | None], dict[str, str]]] = {}
 
 
-def get_module_versions(name: str) -> dict[str, str] | None:
-    """{distribution: version} from the newest "Loaded pyobs packages:" line in `name`'s log,
-    or None if the module isn't running or its log has no such line yet (started before the
-    pyobs-core change that logs it, or the line has rotated out of retention).
+def get_module_versions(name: str, control_status: dict[str, Any] | None = None) -> dict[str, str] | None:
+    """{distribution: version} as the module reports them on its control socket, else from the newest "Loaded pyobs
+    packages:" line in `name`'s log. None if the module isn't running, or neither has them (yet).
 
-    Cached by PID, mirroring _process_cache: the version set is fixed for the lifetime of a
-    process, so a status poll must not re-shell-out to tac/journalctl every time. A cached
-    entry is reused only while the PID still matches; a stopped module clears it.
+    Cached by PID and start time: the version set is fixed until the next start or restart, so a status poll must not
+    re-shell-out to tac/journalctl every time. A stopped module clears its entry.
     """
     create_time: float | None = None
     if _systemd_mode():
@@ -1416,9 +1465,21 @@ def get_module_versions(name: str) -> dict[str, str] | None:
     if pid is None:
         _module_versions_cache.pop(name, None)
         return None
+    start_time = _start_time_of(control_status)
+    key = (pid, start_time)
     cached = _module_versions_cache.get(name)
-    if cached is not None and cached[0] == pid:
-        return cached[1]
+    if cached is not None:
+        # a module that doesn't answer doesn't tell its start time, so go by the PID alone
+        unanswered = control_status is not None and start_time is None
+        if cached[0] == key or (unanswered and cached[0][0] == pid):
+            return cached[1]
+    if start_time is not None:
+        # never from the log: until a restarted module has logged its packages, the last line there is the old one
+        packages = (control_status or {}).get("packages")
+        if not packages:
+            return None
+        _module_versions_cache[name] = (key, packages)
+        return packages
     if _log_backend() == "journald":
         if create_time is None:
             try:
@@ -1431,7 +1492,7 @@ def get_module_versions(name: str) -> dict[str, str] | None:
         versions = _get_module_versions_file(name)
     if versions is None:
         return None
-    _module_versions_cache[name] = (pid, versions)
+    _module_versions_cache[name] = (key, versions)
     return versions
 
 
