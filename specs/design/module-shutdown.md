@@ -1,10 +1,11 @@
-# Module shutdown: stopping state, kill, background restart
+# Module control: status, stop, kill, restart, log level and stacks
 
 ## Status
 
-Implemented (old PID-file mode). Needs pyobs-core >= 2.29 on the host for the full behavior (stop file and the
-module's own watchdog), see `pyobs-core/specs/plans/2026-11-25-pyobsd-systemd-mode.md`. The systemd mode from that
-plan is not part of this.
+Implemented. The stop file and the module's own watchdog need pyobs-core >= 2.29 on the host, see
+`pyobs-core/specs/plans/2026-11-25-pyobsd-systemd-mode.md`. Restart in place, remarks, log level and stacks need
+2.37 (the control socket, `pyobs-core/specs/plans/2026-12-03-module-control-socket.md`). The systemd mode has its own
+plan, `../plans/2026-11-26-pyobsd-systemd-mode.md`.
 
 ## Motivation
 
@@ -27,6 +28,12 @@ On the first signal the module also starts a watchdog that ends the process afte
 
 - **Status**: live PID + stop file = `stopping`. The status APIs add `stop_deadline` and `restarting`. `stopping`
   counts as running for stats, the dashboard counters, the fleet overview and the sidebar order.
+- **Control socket**: `<run>/<name>.sock`, client in `modules/control.py`. In PID-file mode, web-admin asks all live
+  modules in parallel with a 1 s timeout; in systemd mode, the reply is the field `control` of `pyobsd status --json`.
+  The status APIs pass it on as `control`. Uptime is taken from its `start_time`, and the package versions from its
+  `packages`, never from the log, since right after a restart the last line there is still the old one. Both are needed
+  because a module keeps its PID over a restart. Config drift in PID-file mode: if the module started after the stored
+  hash was written, it changed if the file is newer than the start, else the hash is stored anew.
 - **Remarks**: for a running module with a control socket, the status APIs add `remarks`, worded like `pyobsd status`:
   no answer, event loop blocked for more than 3 s, a module state other than ready with its error, not connected.
   None while it starts, restarts or stops. The UI shows the badge in yellow then.
@@ -55,13 +62,21 @@ On the first signal the module also starts a watchdog that ends the process afte
   `/dev/null`: python-daemon doesn't detach if stdin is a socket (e.g. under `manage.py runserver`), and the
   start then runs into its 10 s timeout, which also kills the module.
 
+- **Log level and stacks**: `pyobsd log-level` and `pyobsd stacks` in both modes, since pyobsd formats the stacks and
+  can get them by a signal from a module that doesn't answer. PID-file mode passes
+  `--mode pid -c -r -l --chuid=` and uses the `pyobsd` next to `PYOBS_EXEC` if `PYOBSD_EXEC` isn't set. Level, minutes
+  and logger are checked before they become arguments. The page offers both for every live process with a socket, also
+  one that doesn't answer or hangs while stopping.
+
 The stop file format is shared with pyobs-core (`STOP_FILE_SUFFIX`, `read_stop_deadline`). If it changes there,
 `services._stop_file`/`_read_stop_deadline` have to follow.
 
-Why not call `pyobsd` in PID-file mode: there, pyobsd reads its own config file for paths and the user to switch to, which
+Why status, stop and restart don't call `pyobsd` in PID-file mode: there, pyobsd reads its own config file for paths and the user to switch to, which
 can differ from web-admin's settings, so every call would need `-c/-r/-l --chuid ""`. With the module's own
 watchdog, a stop needs no waiter anymore, so there is little to share, and the control socket's protocol is small. The
 systemd mode calls `pyobsd`.
+
+The control socket's path and protocol are shared with pyobs-core (`pyobs.utils.control`), too.
 
 ## Open questions
 

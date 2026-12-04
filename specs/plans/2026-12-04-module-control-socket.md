@@ -1,6 +1,7 @@
 # Plan: use the modules' control socket
 
-Status: steps 1 to 4 implemented, the docs (step 5) are open.
+Status: implemented, not released yet. The behavior is described in `../design/module-shutdown.md`. Not checked on a
+host in systemd mode, and the duration of "Restart all" on a small host is not measured.
 Repos: pyobs-web-admin, pyobs-core
 
 The web-admin side of `../../../pyobs-core/specs/plans/2026-12-03-module-control-socket.md`, which has the design of the
@@ -121,7 +122,7 @@ Each step is one PR.
   By hand: both modes with a `DummyCamera`, and through a hub.
 - [x] **3. Status display.**
 - [x] **4. Log level and stacks.** Tests: arguments in both modes, invalid input, `pyobsd` too old or missing.
-- [ ] **5. Docs:** `docs/source`, changelog, `specs/design/module-shutdown.md` (restart and stop).
+- [x] **5. Docs:** `docs/source`, changelog, `specs/design/module-shutdown.md` (restart and stop).
 
 ## Risks
 

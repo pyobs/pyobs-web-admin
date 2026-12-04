@@ -18,8 +18,9 @@ The Dashboard (``/``) is the per-host operational control surface -- a sortable 
 every module ``list_modules()`` finds in ``PYOBS_CONFIG_DIR``, refreshed on a 10 second
 poll:
 
-* **Status** -- a colour-coded dot (running / stopped / deactivated), derived from
-  ``psutil``-checking the PID stored in that module's PID file.
+* **Status** -- a colour-coded badge (running / stopping / stopped, in systemd mode also starting and failed). A running
+  module with a problem, e.g. a blocked event loop or a lost connection, is yellow, with the problem next to it. See
+  :doc:`module_management`.
 * **RAM / CPU / uptime** -- read live via ``psutil`` on every poll; blank for a stopped
   module.
 * **Warning/error log counts** -- per-module count of WARNING+ messages in the last 24h,
@@ -46,14 +47,16 @@ Overview
 
 Current status, PID, uptime, CPU and memory usage, per-level (DEBUG/INFO/WARNING/ERROR/
 CRITICAL) message counts for the last 24h, and the start/restart/stop/activate/deactivate
-controls. If ``EJABBERD_ENABLED`` and the module has a ``comm.user``, a session block shows
+controls, with *Restart with warm-up* in the menu next to *Restart*, and *Show stacks* to see where a running module
+is (see :doc:`module_management`). If ``EJABBERD_ENABLED`` and the module has a ``comm.user``, a session block shows
 connected-since/IP/connection type (live) or last-seen (not connected) -- see
 :doc:`../ejabberd/integration`.
 
 Logs
 ====
 
-A live log tail with a free-text filter and a time-range filter (clicking a line sets the
+At the top, the module's own log level can be changed for a while (see :doc:`module_management`). Below it is
+a live log tail with a free-text filter and a time-range filter (clicking a line sets the
 range), colour-coded by severity, auto-refreshing. Reads from either flat log files or the
 systemd journal depending on the effective log backend -- see :doc:`logging`; the viewer
 behaves identically either way.
