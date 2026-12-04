@@ -2692,6 +2692,137 @@ class StatusRemarksTests(unittest.TestCase):
             self.assertEqual(views._stop_info("cam", "running", control)["remarks"], [])
 
 
+class ModuleDiagnosticsTests(unittest.TestCase):
+    """Log level and stacks of a running module, which pyobsd gets from its control socket."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.tmp_path = Path(self.tmp.name)
+        (self.tmp_path / "config").mkdir()
+        (self.tmp_path / "config" / "camera.yaml").write_text("class: x\n")
+        self._settings = override_settings(
+            PYOBS_CONFIG_DIR=str(self.tmp_path / "config"), PYOBS_RUN_DIR="/run/x", PYOBS_LOG_DIR="/log/x",
+            PYOBS_EXEC="pyobs", PYOBSD_EXEC="pyobsd", PYOBS_CONFIG_GIT_ENABLED=False,
+        )
+        self._settings.enable()
+        self.addCleanup(self._settings.disable)
+        self.addCleanup(self.tmp.cleanup)
+        self.mode = patch.object(services, "_systemd_mode", return_value=False)
+        self.mode.start()
+        self.addCleanup(patch.stopall)
+        self.result = subprocess.CompletedProcess([], 0, stdout="done\n", stderr="")
+        self.run = patch.object(services.subprocess, "run", side_effect=lambda *a, **k: self.result).start()
+
+    def _pid_args(self):
+        config = str(self.tmp_path / "config")
+        return ["--mode", "pid", "-c", config, "-r", "/run/x", "-l", "/log/x", "--chuid="]
+
+    def _command(self):
+        return self.run.call_args.args[0]
+
+    def test_log_level_in_pid_mode(self):
+        self.assertEqual(services.set_log_level("camera", "debug"), (True, "done"))
+        self.assertEqual(
+            self._command(), ["pyobsd", *self._pid_args(), "log-level", "--minutes=30", "--", "camera", "debug"]
+        )
+        self.assertIs(self.run.call_args.kwargs["stdin"], subprocess.DEVNULL)
+
+    def test_log_level_of_one_logger(self):
+        services.set_log_level("camera", "info", logger="pyobs_asi.camera", minutes=5)
+        self.assertEqual(
+            self._command()[-5:], ["--minutes=5", "--logger=pyobs_asi.camera", "--", "camera", "info"]
+        )
+
+    def test_stacks_in_pid_mode(self):
+        self.result = subprocess.CompletedProcess([], 0, stdout="thread MainThread\n  a.py:1 main\n", stderr="x")
+        self.assertEqual(services.get_stacks("camera"), (True, "thread MainThread\n  a.py:1 main"))
+        self.assertEqual(self._command(), ["pyobsd", *self._pid_args(), "stacks", "--", "camera"])
+
+    def test_pyobsd_next_to_pyobs(self):
+        for name in ("pyobs", "pyobsd"):
+            (self.tmp_path / name).write_text("")
+        with override_settings(PYOBS_EXEC=str(self.tmp_path / "pyobs")):
+            services.get_stacks("camera")
+            self.assertEqual(self._command()[0], str(self.tmp_path / "pyobsd"))
+            with override_settings(PYOBSD_EXEC="/opt/other/pyobsd"):
+                services.get_stacks("camera")
+                self.assertEqual(self._command()[0], "/opt/other/pyobsd")
+
+    def test_systemd_mode(self):
+        with patch.object(services, "_systemd_mode", return_value=True):
+            services.set_log_level("camera", "debug")
+            self.assertEqual(self._command(), ["pyobsd", "log-level", "--minutes=30", "--", "camera", "debug"])
+            services.get_stacks("camera")
+            self.assertEqual(self._command(), ["pyobsd", "stacks", "--", "camera"])
+
+    def test_invalid_input(self):
+        for kwargs in (
+            {"level": "verbose"},
+            {"level": None},
+            {"level": "debug", "logger": "--kill"},
+            {"level": "debug", "logger": "a b"},
+            {"level": "debug", "logger": 3},
+            {"level": "debug", "minutes": 0},
+            {"level": "debug", "minutes": 100000},
+            {"level": "debug", "minutes": "30"},
+            {"level": "debug", "minutes": True},
+            {"level": "debug", "minutes": float("nan")},
+        ):
+            with self.assertRaises(ValueError, msg=kwargs):
+                services.set_log_level("camera", **kwargs)
+        self.run.assert_not_called()
+
+    def test_error_of_pyobsd(self):
+        self.result = subprocess.CompletedProcess([], 1, stdout="Unknown logger 'x'\n", stderr="")
+        self.assertEqual(services.set_log_level("camera", "debug", logger="x"), (False, "Unknown logger 'x'"))
+
+    def test_pyobsd_too_old(self):
+        stderr = "pyobsd: error: argument command: invalid choice: 'stacks'"
+        self.result = subprocess.CompletedProcess([], 2, stdout="", stderr=stderr)
+        ok, msg = services.get_stacks("camera")
+        self.assertFalse(ok)
+        self.assertIn("2.37", msg)
+
+    def test_pyobsd_missing_or_hanging(self):
+        for error, text in ((FileNotFoundError(), "not found"), (subprocess.TimeoutExpired("pyobsd", 15), "did not")):
+            self.run.side_effect = error
+            ok, msg = services.get_stacks("camera")
+            self.assertFalse(ok)
+            self.assertIn(text, msg)
+
+    def _request(self, method: str, view, body: str | None = None, host: dict | None = None):
+        factory = RequestFactory()
+        if method == "post":
+            request = factory.post("/", data=body, content_type="application/json")
+        else:
+            request = factory.get("/")
+        request.session = {}
+        with patch("modules.views._active_host", return_value=host):
+            response = view(request, "camera")
+        return response.status_code, json.loads(response.content)
+
+    def test_api(self):
+        body = '{"level": "debug", "logger": "pyobs", "minutes": 5}'
+        self.assertEqual(self._request("post", views.api_log_level, body), (200, {"success": True, "output": "done"}))
+        self.assertEqual(self._command()[-5:], ["--minutes=5", "--logger=pyobs", "--", "camera", "debug"])
+        self.assertEqual(self._request("get", views.api_stacks), (200, {"success": True, "output": "done"}))
+        for invalid in ("[", "[1]", '{"level": "verbose"}', "{}"):
+            status, data = self._request("post", views.api_log_level, invalid)
+            self.assertEqual(status, 400, invalid)
+            self.assertFalse(data["success"])
+
+    def test_api_via_hub(self):
+        host = {"name": "obs1"}
+        with patch("modules.proxy.call", return_value={"success": True, "output": "ok"}) as call:
+            self._request("post", views.api_log_level, '{"level": "debug"}', host)
+            call.assert_called_with(
+                host, "POST", "/api/modules/camera/log-level/", json={"level": "debug"}, timeout=20
+            )
+            self._request("get", views.api_stacks, host=host)
+            call.assert_called_with(host, "GET", "/api/modules/camera/stacks/", timeout=25)
+        self.run.assert_not_called()
+
+
 # ── get_module_versions / stale_packages ───────────────────────────────────────
 
 class GetModuleVersionsFileTests(unittest.TestCase):

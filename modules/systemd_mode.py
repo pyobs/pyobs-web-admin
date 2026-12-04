@@ -55,6 +55,11 @@ def _run(*args: str, timeout: float = _CONTROL_TIMEOUT) -> subprocess.CompletedP
         raise PyobsdError(f"pyobsd {args[0]} did not return within {timeout:.0f} s")
 
 
+def run(*args: str, timeout: float) -> subprocess.CompletedProcess[str]:
+    """pyobsd with the given arguments. Raises PyobsdError if it is missing or takes too long."""
+    return _run(*args, timeout=timeout)
+
+
 def invalidate() -> None:
     """Drops the cached status, so the next call sees what a control action changed."""
     global _status_cache

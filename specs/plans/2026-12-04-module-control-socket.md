@@ -1,6 +1,6 @@
 # Plan: use the modules' control socket
 
-Status: steps 1 to 3 implemented, the rest is proposed.
+Status: steps 1 to 4 implemented, the docs (step 5) are open.
 Repos: pyobs-web-admin, pyobs-core
 
 The web-admin side of `../../../pyobs-core/specs/plans/2026-12-03-module-control-socket.md`, which has the design of the
@@ -99,7 +99,8 @@ Dashboard and module page, same wording as `pyobsd status`:
 
 ### Log level and stacks
 
-On the module page, only for running modules with a socket:
+On the module page, for every running process with a socket, also one that doesn't answer, is starting or hangs while
+stopping, since stacks are of most use then:
 
 - **Log level** (Logs tab): level, optional logger, minutes (default 30). The module goes back by itself. The socket does not
   report the current level, so the page only confirms the change. The log filter of the page is independent of it.
@@ -107,7 +108,8 @@ On the module page, only for running modules with a socket:
   no values.
 - Endpoints: `POST /api/modules/<name>/log-level/` and `GET /api/modules/<name>/stacks/`, also via a hub, with a 25 s
   timeout for the stacks.
-- Level, minutes and logger are checked before they become arguments of `pyobsd`, so that a logger name can't be an option.
+- Level, minutes (1 to 1440) and logger are checked before they become arguments of `pyobsd`, so that a logger name can't be
+  an option. In PID-file mode, without `PYOBSD_EXEC` set, the `pyobsd` next to `PYOBS_EXEC` is used.
 
 ## Steps
 
@@ -118,7 +120,7 @@ Each step is one PR.
 - [x] **2. Restart and stop.** Tests: accepted, refused, no socket, job already running, `warmup`, blocked event loop.
   By hand: both modes with a `DummyCamera`, and through a hub.
 - [x] **3. Status display.**
-- [ ] **4. Log level and stacks.** Tests: arguments in both modes, invalid input, `pyobsd` too old or missing.
+- [x] **4. Log level and stacks.** Tests: arguments in both modes, invalid input, `pyobsd` too old or missing.
 - [ ] **5. Docs:** `docs/source`, changelog, `specs/design/module-shutdown.md` (restart and stop).
 
 ## Risks

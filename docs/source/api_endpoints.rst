@@ -83,7 +83,14 @@ Control
      - Same shape as start.
    * - POST
      - ``/api/modules/<name>/restart/``
-     - Same shape as start.
+     - Same shape as start. Optional body ``{"warmup": true}``: cooled cameras warm up first.
+   * - POST
+     - ``/api/modules/<name>/log-level/``
+     - Body ``{"level": "debug", "logger": "", "minutes": 30}``, ``logger`` and ``minutes`` (1 to 1440) optional. Same
+       response shape as start. Needs pyobs-core 2.37 or newer.
+   * - GET
+     - ``/api/modules/<name>/stacks/``
+     - Where every thread and task of the running module is, as text in ``output``. Needs pyobs-core 2.37 or newer.
    * - POST
      - ``/api/modules/<name>/activate/``
      - Enables the module (survives *Start All*); same response shape as start.

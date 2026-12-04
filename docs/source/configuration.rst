@@ -48,7 +48,8 @@ pyobs paths
     PYOBS_LOG_LEVEL = "info"                    # log level passed to pyobs on start
     PYOBS_LOG_BACKEND = None                    # None: auto-detect "file" vs "journald"
                                                  # -- see the Logging page
-    PYOBSD_EXEC = "/opt/pyobs/venv/bin/pyobsd" # path to pyobsd, only used in systemd mode
+    PYOBSD_EXEC = "/opt/pyobs/venv/bin/pyobsd" # path to pyobsd, for systemd mode and for log level and stacks.
+                                                 # If not set, PID-file mode uses the one next to PYOBS_EXEC
 
 systemd mode
 ************

@@ -591,6 +591,40 @@ def api_deactivate(request, name: str):
     return JsonResponse({"success": success, "output": output})
 
 
+# ── Diagnostics API ───────────────────────────────────────────────────────────
+
+@require_POST
+def api_log_level(request, name: str):
+    try:
+        data = json.loads(request.body or b"{}")
+        if not isinstance(data, dict):
+            raise ValueError("Not a JSON object")
+    except ValueError:
+        return JsonResponse({"success": False, "output": "Invalid request"}, status=400)
+    host = _active_host(request)
+    if host:
+        # longer than the remote host waits for its pyobsd
+        return _proxy(host, "POST", f"/api/modules/{name}/log-level/", json=data, timeout=20)
+    _get_module_or_404(name)
+    try:
+        success, output = services.set_log_level(
+            name, data.get("level", ""), data.get("logger", ""), data.get("minutes", 30)
+        )
+    except ValueError as e:
+        return JsonResponse({"success": False, "output": str(e)}, status=400)
+    return JsonResponse({"success": success, "output": output})
+
+
+@require_GET
+def api_stacks(request, name: str):
+    host = _active_host(request)
+    if host:
+        return _proxy(host, "GET", f"/api/modules/{name}/stacks/", timeout=25)
+    _get_module_or_404(name)
+    success, output = services.get_stacks(name)
+    return JsonResponse({"success": success, "output": output})
+
+
 # ── Logs API ──────────────────────────────────────────────────────────────────
 
 def _parse_ts(raw: str | None) -> datetime | None:

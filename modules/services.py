@@ -1195,6 +1195,79 @@ def _start_time_of(control_status: dict[str, Any] | None) -> float | None:
     return float(start_time) if isinstance(start_time, int | float) else None
 
 
+# ── Log level and stacks ─────────────────────────────────────────────────────
+#
+# From the control socket, too, but via pyobsd (pyobs-core >= 2.37) in both modes: it formats the stacks, and gets
+# them by a signal from a module that doesn't answer.
+
+LOG_LEVELS = ("debug", "info", "warning", "error", "critical")
+
+_logger_name_re = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]{0,199}")
+
+# pyobsd waits up to 5 s for the module; less than gunicorn's 30 s for a request
+_DIAGNOSTICS_TIMEOUT = 15.0
+
+
+def set_log_level(name: str, level: str, logger: str = "", minutes: float = 30) -> tuple[bool, str]:
+    """Changes the log level of a running module, of all loggers or one of them, until it goes back after minutes.
+
+    Raises:
+        ValueError: If one of the values is invalid. They become arguments of pyobsd.
+    """
+    validate_name(name)
+    if level not in LOG_LEVELS:
+        raise ValueError(f"Invalid log level: {level!r}")
+    if not isinstance(logger, str) or (logger and not _logger_name_re.fullmatch(logger)):
+        raise ValueError(f"Invalid logger name: {logger!r}")
+    if isinstance(minutes, bool) or not isinstance(minutes, int | float) or not 1 <= minutes <= 1440:
+        raise ValueError("Minutes must be between 1 and 1440.")
+    options = [f"--minutes={minutes:g}"]
+    if logger:
+        options.append(f"--logger={logger}")
+    # "--", since a module name may start with "-"
+    return _run_pyobsd("log-level", *options, "--", name, level)
+
+
+def get_stacks(name: str) -> tuple[bool, str]:
+    """Where every thread and task of a running module is: files, lines and functions, no values."""
+    validate_name(name)
+    return _run_pyobsd("stacks", "--", name)
+
+
+def _pid_mode_pyobsd() -> list[str]:
+    """pyobsd for modules in PID-file mode, with web-admin's own paths instead of those from pyobsd's config file."""
+    executable = settings.PYOBSD_EXEC
+    if executable == "pyobsd" and os.path.dirname(_pyobs_exec()):
+        # not set, so the one that belongs to PYOBS_EXEC
+        sibling = os.path.join(os.path.dirname(_pyobs_exec()), "pyobsd")
+        if os.path.exists(sibling):
+            executable = sibling
+    paths = ["-c", str(_config_dir()), "-r", str(_run_dir()), "-l", str(_log_dir())]
+    return [executable, "--mode", "pid", *paths, "--chuid="]
+
+
+def _run_pyobsd(command: str, *args: str) -> tuple[bool, str]:
+    try:
+        if _systemd_mode():
+            result = systemd_mode.run(command, *args, timeout=_DIAGNOSTICS_TIMEOUT)
+        else:
+            cmd = [*_pid_mode_pyobsd(), command, *args]
+            result = subprocess.run(
+                cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=_DIAGNOSTICS_TIMEOUT
+            )
+    except systemd_mode.PyobsdError as e:
+        return False, str(e)
+    except FileNotFoundError:
+        return False, "pyobsd executable not found, see PYOBSD_EXEC"
+    except subprocess.TimeoutExpired:
+        return False, f"pyobsd {command} did not return within {_DIAGNOSTICS_TIMEOUT:.0f} s"
+    if result.returncode == 0:
+        return True, result.stdout.strip()
+    if result.returncode == 2 and "invalid choice" in result.stderr:
+        return False, "This needs pyobsd from pyobs-core 2.37 or newer."
+    return False, (result.stdout + result.stderr).strip()
+
+
 # ── Config drift ──────────────────────────────────────────────────────────────
 #
 # Modules load their YAML config once at startup and never hot-reload it, so there's no way to

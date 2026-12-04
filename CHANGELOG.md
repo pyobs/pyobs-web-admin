@@ -11,6 +11,9 @@ Entries for releases before this file existed were generated from commit subject
 
 ### Added
 
+- Module page: change the log level of a running module for a while, also for a single logger (Logs tab), and show
+  where all its threads and tasks are (Overview tab). Needs `pyobsd` from pyobs-core 2.37 or newer, also in PID-file
+  mode. New endpoints `log-level` and `stacks`.
 - Dashboard and module page show a running module whose event loop is blocked, that doesn't answer, has lost its
   connection or is not ready (with its error), with a yellow badge. Needs pyobs-core 2.37 or newer in the module. The
   status API has the new field `remarks`.
