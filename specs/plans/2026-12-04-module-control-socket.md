@@ -1,6 +1,6 @@
 # Plan: use the modules' control socket
 
-Status: steps 1 and 2 implemented, the rest is proposed.
+Status: steps 1 to 3 implemented, the rest is proposed.
 Repos: pyobs-web-admin, pyobs-core
 
 The web-admin side of `../../../pyobs-core/specs/plans/2026-12-03-module-control-socket.md`, which has the design of the
@@ -92,7 +92,10 @@ Dashboard and module page, same wording as `pyobsd status`:
 
 - The badge of a running module turns yellow in these cases. For a `MultiModule`, the text names the sub-module.
 - While a module is starting, restarting or stopping, only that is shown.
-- The status API gets the field `control` with the socket's reply. A hub has to cope with hosts that don't send it.
+- The status API has the field `control` with the socket's reply (since step 2) and `remarks` with the texts of the table.
+  A hub has to cope with hosts that don't send them.
+- A badge cuts a remark after 60 characters. The tooltip on the dashboard and a box on the module page have it in full.
+  The dots in the sidebar don't change.
 
 ### Log level and stacks
 
@@ -114,7 +117,7 @@ Each step is one PR.
   released on its own. Tests: same PID with a new start time, no socket, hanging socket.
 - [x] **2. Restart and stop.** Tests: accepted, refused, no socket, job already running, `warmup`, blocked event loop.
   By hand: both modes with a `DummyCamera`, and through a hub.
-- [ ] **3. Status display.**
+- [x] **3. Status display.**
 - [ ] **4. Log level and stacks.** Tests: arguments in both modes, invalid input, `pyobsd` too old or missing.
 - [ ] **5. Docs:** `docs/source`, changelog, `specs/design/module-shutdown.md` (restart and stop).
 

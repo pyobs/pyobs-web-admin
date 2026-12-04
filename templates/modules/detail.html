@@ -90,6 +90,7 @@
   <div class="tab-pane fade show active" id="tab-overview">
     <div id="action-output" class="alert d-none mb-3" role="alert"></div>
     <div id="restart-error" class="alert alert-danger d-none mb-3" role="alert" style="white-space: pre-wrap"></div>
+    <div id="status-remarks" class="alert alert-warning d-none mb-3" role="alert" style="white-space: pre-wrap"></div>
     <table class="table table-sm table-bordered w-auto">
       <tbody>
         <tr><th class="text-muted fw-normal pe-4">Config</th><td class="font-monospace small">{{ config_dir }}/{{ module_name }}.yaml</td></tr>
@@ -312,6 +313,7 @@ function statusText(data) {
   // module still running in PID-file mode, and why pyobsd's status is unknown
   if (data.restarting || data.auto_restart) text += ' (restarting)';
   if (data.restart_error) text += ' (restart failed)';
+  text += remarksText(data);
   if (data.restarts > 0) text += ` (${data.restarts} restarts)`;
   if (data.mode === 'pid') text += ' (pid mode)';
   if (data.error) text += ` (${data.error})`;
@@ -324,7 +326,13 @@ async function updateStatus() {
   const badge = document.getElementById('status-badge');
   const colors = {running: 'success', starting: 'info', stopping: 'warning', failed: 'danger', stopped: 'danger', unknown: 'secondary'};
   badge.textContent = statusText(data);
-  badge.className = `badge fs-6 bg-${colors[data.status] || 'secondary'}`;
+  const remarks = data.remarks || [];
+  badge.className = `badge fs-6 text-wrap text-start bg-${remarks.length ? 'warning' : colors[data.status] || 'secondary'}`;
+  // in full below, if the badge had to cut one
+  const cut = remarks.some(r => shortRemark(r) !== r);
+  const remarksBox = document.getElementById('status-remarks');
+  remarksBox.classList.toggle('d-none', !cut);
+  remarksBox.textContent = cut ? remarks.join('\n') : '';
   const running = data.status === 'running';
   const stopping = data.status === 'stopping';
   const starting = data.status === 'starting';

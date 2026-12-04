@@ -9,6 +9,12 @@ Entries for releases before this file existed were generated from commit subject
 
 ## [Unreleased]
 
+### Added
+
+- Dashboard and module page show a running module whose event loop is blocked, that doesn't answer, has lost its
+  connection or is not ready (with its error), with a yellow badge. Needs pyobs-core 2.37 or newer in the module. The
+  status API has the new field `remarks`.
+
 ### Changed
 
 - Restart: a module with pyobs-core 2.37 or newer restarts in the same process, and cooled cameras that support it stay
