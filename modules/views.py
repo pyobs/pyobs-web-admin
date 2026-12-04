@@ -451,11 +451,13 @@ def acl_matrix(request):
 _ALIVE = ("running", "starting", "stopping")
 
 
-def _stop_info(name: str, status: str) -> dict:
+def _stop_info(name: str, status: str, control_status: dict | None) -> dict:
     # in systemd mode also mode, restarts, auto_restart and error, see services.get_module_info
     return {
         "stop_deadline": services.get_stop_deadline(name) if status == "stopping" else None,
-        "restarting": services.restart_in_progress(name),
+        "restarting": services.restart_in_progress(name) or bool((control_status or {}).get("restarting")),
+        "restart_error": services.get_restart_error(name, control_status),
+        "control": control_status,
         **services.get_module_info(name),
     }
 
@@ -496,7 +498,7 @@ def api_all_statuses(request):
         config_stale = services.config_stale(m, control) if status == "running" else None
         result.append({
             "name": m, "status": status, "stats": stats, "comm_user": services.get_comm_user(m),
-            "versions": versions, "outdated": outdated, "config_stale": config_stale, **_stop_info(m, status),
+            "versions": versions, "outdated": outdated, "config_stale": config_stale, **_stop_info(m, status, control),
         })
     return JsonResponse({"modules": result, "installed": installed})
 
@@ -515,7 +517,7 @@ def api_status(request, name: str):
     config_stale = services.config_stale(name, control) if status == "running" else None
     return JsonResponse({
         "status": status, "stats": stats, "versions": versions, "outdated": outdated,
-        "installed": installed, "config_stale": config_stale, **_stop_info(name, status),
+        "installed": installed, "config_stale": config_stale, **_stop_info(name, status, control),
     })
 
 
@@ -554,10 +556,16 @@ def api_kill(request, name: str):
 @require_POST
 def api_restart(request, name: str):
     host = _active_host(request)
+    try:
+        body = json.loads(request.body or b"{}") if request.content_type == "application/json" else {}
+        warmup = body.get("warmup") is True
+    except (ValueError, AttributeError):
+        return JsonResponse({"success": False, "output": "Invalid request"}, status=400)
     if host:
-        return _proxy(host, "POST", f"/api/modules/{name}/restart/")
+        kwargs = {"json": {"warmup": True}} if warmup else {}
+        return _proxy(host, "POST", f"/api/modules/{name}/restart/", **kwargs)
     _get_module_or_404(name)
-    success, output = services.restart_module(name)
+    success, output = services.restart_module(name, warmup=warmup)
     return JsonResponse({"success": success, "output": output})
 
 

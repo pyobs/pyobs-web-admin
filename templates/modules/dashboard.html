@@ -139,6 +139,7 @@ function statusText(m) {
   // systemd mode: auto_restart while systemd waits to start a failed module again, restarts since boot, a
   // module still running in PID-file mode, and why pyobsd's status is unknown
   if (m.restarting || m.auto_restart) text += ' (restarting)';
+  if (m.restart_error) text += ' (restart failed)';
   if (m.restarts > 0) text += ` (${m.restarts} restarts)`;
   if (m.mode === 'pid') text += ' (pid mode)';
   if (m.error) text += ` (${m.error})`;
@@ -276,6 +277,7 @@ async function refreshAllStatuses(maxAgeMs = 0) {
         const cls = STATUS_COLORS[m.status] || 'secondary';
         badge.className = `badge rounded-pill status-badge ${m.status} bg-${cls}`;
         badge.textContent = statusText(m);
+        badge.title = m.restart_error || '';
       });
       const ramEl = document.querySelector(`.module-ram[data-module="${m.name}"]`);
       const cpuEl = document.querySelector(`.module-cpu[data-module="${m.name}"]`);

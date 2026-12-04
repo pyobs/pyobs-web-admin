@@ -2277,11 +2277,13 @@ class PyobsCoreVersionTests(unittest.TestCase):
 # ── control socket ────────────────────────────────────────────────────────────
 
 class _FakeModuleSocket:
-    """A module's control socket. With reply None, it takes requests and never answers."""
+    """A module's control socket. With reply None, it takes requests and never answers. reply can also be a function
+    of the request, returning the reply or None for no answer."""
 
-    def __init__(self, path: Path, reply: dict | None):
+    def __init__(self, path: Path, reply):
         self.reply = reply
         self.requests: list[dict] = []
+        self._unanswered: list[socket.socket] = []
         self._socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self._socket.bind(str(path))
         self._socket.listen()
@@ -2294,9 +2296,14 @@ class _FakeModuleSocket:
                 connection, _ = self._socket.accept()
             except OSError:
                 return
+            request = json.loads(connection.makefile().readline())
+            self.requests.append(request)
+            reply = self.reply(request) if callable(self.reply) else self.reply
+            if reply is None:
+                self._unanswered.append(connection)
+                continue
             with connection:
-                self.requests.append(json.loads(connection.makefile().readline()))
-                connection.sendall(json.dumps(self.reply).encode() + b"\n")
+                connection.sendall(json.dumps(reply).encode() + b"\n")
 
     def close(self):
         try:
@@ -2304,6 +2311,189 @@ class _FakeModuleSocket:
         except OSError:
             pass
         self._socket.close()
+        for connection in self._unanswered:
+            connection.close()
+
+
+class ControlRestartTests(unittest.TestCase):
+    """Restart and stop of a module with a control socket in PID-file mode."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.tmp_path = Path(self.tmp.name)
+        self.run_dir = self.tmp_path / "run"
+        self.run_dir.mkdir()
+        (self.tmp_path / "config").mkdir()
+        self.config_file = self.tmp_path / "config" / "camera.yaml"
+        self.config_file.write_text("class: x\n")
+        self._settings = override_settings(
+            PYOBS_RUN_DIR=str(self.run_dir), PYOBS_CONFIG_DIR=str(self.tmp_path / "config"),
+            PYOBS_CONFIG_GIT_ENABLED=False,
+        )
+        self._settings.enable()
+        self.addCleanup(self._settings.disable)
+        self.addCleanup(self.tmp.cleanup)
+        mode = patch.object(services, "_systemd_mode", return_value=False)
+        mode.start()
+        self.addCleanup(mode.stop)
+        self.status = {"ok": True, "start_time": time.time() - 100, "stopping": False, "restarting": False}
+        self.restart_reply: dict | None = {"ok": True}
+        self.stop_reply: dict | None = {"ok": True}
+
+    def _module(self, config: Path | None = None) -> subprocess.Popen:
+        """A process that stands in for a running module."""
+        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", str(config or self.config_file)])
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+        threading.Thread(target=proc.wait, daemon=True).start()
+        (self.run_dir / "camera.pid").write_text(str(proc.pid))
+        return proc
+
+    def _serve(self) -> _FakeModuleSocket:
+        replies = {"status": lambda: self.status, "restart": lambda: self.restart_reply, "stop": lambda: self.stop_reply}
+        server = _FakeModuleSocket(self.run_dir / "camera.sock", lambda request: replies[request["command"]]())
+        self.addCleanup(server.close)
+        return server
+
+    @staticmethod
+    def _commands(server: _FakeModuleSocket) -> list[dict]:
+        return [r for r in server.requests if r["command"] != "status"]
+
+    def _assert_stopped_and_started(self, proc: subprocess.Popen) -> None:
+        with patch("modules.services.start_module", return_value=(True, "Started camera")) as start:
+            ok, msg = services.run_restart("camera")
+        self.assertTrue(ok, msg)
+        start.assert_called_once_with("camera", _restart_job=True)
+        proc.wait(timeout=5)
+
+    def test_module_restarts_itself(self):
+        proc = self._module()
+        server = self._serve()
+        with patch("modules.services.start_module") as start:
+            ok, msg = services.run_restart("camera")
+        self.assertTrue(ok, msg)
+        self.assertEqual(self._commands(server), [{"command": "restart", "warmup": False}])
+        start.assert_not_called()
+        self.assertIsNone(proc.poll())
+        self.assertIsNone(services.get_restart_error("camera"))
+
+    def test_restart_with_warmup(self):
+        self._module()
+        server = self._serve()
+        services.run_restart("camera", warmup=True)
+        self.assertEqual(self._commands(server), [{"command": "restart", "warmup": True}])
+
+    def test_refused_restart(self):
+        proc = self._module()
+        self._serve()
+        self.restart_reply = {"ok": False, "error": "unknown option rooot"}
+        with patch("modules.services.start_module") as start:
+            ok, msg = services.run_restart("camera")
+        self.assertFalse(ok)
+        start.assert_not_called()
+        self.assertIsNone(proc.poll())
+        self.assertIn("unknown option rooot", services.get_restart_error("camera"))
+        self.assertEqual(services.get_restart_error("camera", self.status), msg)
+
+    def test_restart_error_gone_after_later_start(self):
+        services._restart_error_file("camera").write_text("refused")
+        self.assertIsNone(services.get_restart_error("camera", {"ok": True, "start_time": time.time() + 10}))
+
+    def test_start_clears_restart_error(self):
+        services._restart_error_file("camera").write_text("refused")
+        with patch("modules.services.subprocess.run", side_effect=FileNotFoundError):
+            services.start_module("camera")
+        self.assertIsNone(services.get_restart_error("camera"))
+
+    def test_failed_start_of_restart_job_is_kept(self):
+        with patch("modules.services.start_module", return_value=(False, "no pyobs")):
+            services.run_restart("camera")
+        self.assertEqual(services.get_restart_error("camera"), "no pyobs")
+
+    def test_stopping_module_is_stopped_and_started(self):
+        proc = self._module()
+        self.status["stopping"] = True
+        self.stop_reply = {"ok": False, "error": "no"}  # so that SIGTERM ends the stand-in
+        server = self._serve()
+        self._assert_stopped_and_started(proc)
+        self.assertEqual([r["command"] for r in self._commands(server)], ["stop"])
+
+    def test_module_with_renamed_config_is_stopped_and_started(self):
+        proc = self._module(self.tmp_path / "config" / "_camera.yaml")
+        self.stop_reply = {"ok": False, "error": "no"}
+        server = self._serve()
+        self._assert_stopped_and_started(proc)
+        self.assertEqual([r["command"] for r in self._commands(server)], ["stop"])
+
+    def test_module_not_answering_restart_is_stopped_and_started(self):
+        proc = self._module()
+        self.restart_reply = self.stop_reply = None
+        self._serve()
+        with patch.object(services, "_RESTART_REPLY_TIMEOUT", 0.2), patch.object(services, "_COMMAND_TIMEOUT", 0.2):
+            self._assert_stopped_and_started(proc)
+
+    def test_stop_via_socket_sends_no_signal(self):
+        proc = self._module()
+        server = self._serve()
+        ok, msg = services.stop_module("camera")
+        self.assertTrue(ok, msg)
+        self.assertEqual(self._commands(server), [{"command": "stop"}])
+        time.sleep(0.2)
+        self.assertIsNone(proc.poll())
+
+    def test_stop_signals_module_whose_socket_hangs(self):
+        proc = self._module()
+        self.stop_reply = None
+        self._serve()
+        with patch.object(services, "_COMMAND_TIMEOUT", 0.2):
+            ok, msg = services.stop_module("camera")
+        self.assertTrue(ok, msg)
+        proc.wait(timeout=5)
+        self.assertEqual(proc.returncode, -signal.SIGTERM)
+
+    def test_restarting_module_is_not_restarted_again(self):
+        self._module()
+        self.status["restarting"] = True
+        self._serve()
+        with patch("modules.services.subprocess.Popen") as popen:
+            ok, msg = services.restart_module("camera")
+        self.assertFalse(ok)
+        self.assertIn("already being restarted", msg)
+        popen.assert_not_called()
+        self.assertTrue(views._stop_info("camera", "running", self.status)["restarting"])
+
+    def test_job_gets_warmup_and_old_error_is_removed(self):
+        self._module()
+        services._restart_error_file("camera").write_text("refused")
+        with patch("modules.services.subprocess.Popen") as popen:
+            popen.return_value.pid = os.getpid()
+            ok, msg = services.restart_module("camera", warmup=True)
+        self.assertTrue(ok, msg)
+        self.assertEqual(popen.call_args.args[0][-3:], ["restart_module", "camera", "--warmup"])
+        self.assertIsNone(services.get_restart_error("camera"))
+
+    def _post_restart(self, body: str | None, host: dict | None = None):
+        factory = RequestFactory()
+        if body is None:
+            request = factory.post("/api/modules/camera/restart/")
+        else:
+            request = factory.post("/api/modules/camera/restart/", data=body, content_type="application/json")
+        request.session = {}
+        with patch("modules.views._active_host", return_value=host):
+            return views.api_restart(request, "camera")
+
+    def test_api_restart_warmup(self):
+        for body, warmup in ((None, False), ('{"warmup": true}', True), ('{"warmup": "false"}', False)):
+            with patch("modules.services.restart_module", return_value=(True, "ok")) as restart:
+                self.assertEqual(self._post_restart(body).status_code, 200)
+            restart.assert_called_once_with("camera", warmup=warmup)
+        self.assertEqual(self._post_restart("[").status_code, 400)
+
+    def test_api_restart_forwards_warmup_to_host(self):
+        host = {"name": "obs1"}
+        with patch("modules.proxy.call", return_value={"success": True}) as call:
+            self._post_restart('{"warmup": true}', host)
+        call.assert_called_once_with(host, "POST", "/api/modules/camera/restart/", json={"warmup": True})
 
 
 class ControlStatusTests(unittest.TestCase):
@@ -5275,7 +5465,8 @@ class SystemdModeTests(unittest.TestCase):
         for name in ("camera", "_dome", "roof"):
             (self.config_dir / f"{name}.yaml").write_text("class: x\n")
         self._settings = override_settings(
-            PYOBS_CONFIG_DIR=str(self.config_dir), PYOBSD_EXEC="pyobsd", PYOBS_CONFIG_GIT_ENABLED=False
+            PYOBS_CONFIG_DIR=str(self.config_dir), PYOBSD_EXEC="pyobsd", PYOBS_CONFIG_GIT_ENABLED=False,
+            PYOBS_RUN_DIR=str(Path(self.tmp.name) / "run"),
         )
         self._settings.enable()
         self._mode = patch.object(services, "_systemd_mode", return_value=True)
@@ -5369,12 +5560,10 @@ class SystemdModeTests(unittest.TestCase):
         services.start_module("camera")
         services.stop_module("camera")
         services.kill_module("camera")
-        services.restart_module("camera")
         self.assertEqual(self._control_calls(), [
             ["start", "--no-wait", "camera"],
             ["stop", "--no-wait", "camera"],
             ["stop", "--kill", "camera"],
-            ["restart", "--no-wait", "camera"],
         ])
 
     def test_control_reports_pyobsd_result(self):
@@ -5388,10 +5577,38 @@ class SystemdModeTests(unittest.TestCase):
         self.status["camera"]["state"] = "stopping"
         self.assertEqual(services.get_module_status("camera"), "stopping")
 
-    def test_no_restart_job(self):
-        self.assertFalse(services.restart_in_progress("camera"))
+    def test_restart_runs_as_job(self):
+        # systemd_mode.subprocess is the same module, so restore run() for Popen's sake
         with patch.object(services.subprocess, "Popen") as popen:
-            services.restart_module("camera")
+            popen.return_value.pid = os.getpid()
+            ok, msg = services.restart_module("camera")
+        self.assertTrue(ok, msg)
+        self.assertEqual(popen.call_args.args[0][-2:], ["restart_module", "camera"])
+        self.assertTrue(services.restart_in_progress("camera"))
+        self.assertEqual(self._control_calls(), [])
+
+    def test_restart_job_calls_pyobsd(self):
+        self.assertTrue(services.run_restart("camera")[0])
+        self.assertTrue(services.run_restart("camera", warmup=True)[0])
+        self.assertEqual(self._control_calls(), [
+            ["restart", "--no-wait", "camera"],
+            ["restart", "--no-wait", "--warmup", "camera"],
+        ])
+
+    def test_restart_refused(self):
+        self.rc["restart"] = 1
+        ok, msg = services.run_restart("camera")
+        self.assertFalse(ok)
+        self.assertEqual(services.get_restart_error("camera"), msg)
+        self.assertEqual(msg, "restart done")
+
+    def test_restart_with_unknown_status_fails_right_away(self):
+        for entry in self.status.values():
+            del entry["mode"]
+        with patch.object(services.subprocess, "Popen") as popen:
+            ok, msg = services.restart_module("camera")
+        self.assertFalse(ok)
+        self.assertIn(systemd_mode.MIN_PYOBS_CORE, msg)
         popen.assert_not_called()
 
     def test_stats_from_status_json(self):

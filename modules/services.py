@@ -1245,6 +1245,8 @@ def get_module_info(name: str) -> dict[str, Any]:
 
 def start_module(name: str, _restart_job: bool = False) -> tuple[bool, str]:
     validate_name(name)
+    if not _restart_job:
+        _restart_error_file(name).unlink(missing_ok=True)
     if _systemd_mode():
         return systemd_mode.start_module(name)
 
@@ -1300,8 +1302,27 @@ def start_module(name: str, _restart_job: bool = False) -> tuple[bool, str]:
     return False, "Module launched but PID not confirmed — check logs"
 
 
+# how long a module has to answer a command on its control socket
+_COMMAND_TIMEOUT = 5.0
+
+
+def _request_stop(name: str, pid: int) -> tuple[bool, str]:
+    """Asks a module to stop, on its control socket if it has one: that also ends one whose event loop is blocked,
+    which ignores SIGTERM."""
+    try:
+        if control.request(_control_socket(name), "stop", timeout=_COMMAND_TIMEOUT).get("ok"):
+            return True, f"Stopping {name}"
+    except (OSError, ValueError):
+        pass
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except OSError as e:
+        return False, str(e)
+    return True, f"Stopping {name}"
+
+
 def stop_module(name: str) -> tuple[bool, str]:
-    """Sends SIGTERM and returns right away. The module shuts down on its own, which can take long (e.g. a
+    """Asks the module to stop and returns right away. The module shuts down on its own, which can take long (e.g. a
     cooled camera warming up), and shows as "stopping" until it is gone. Since pyobs-core 2.29, a module whose
     shutdown hangs ends itself after its deadline. kill_module() is for when that can't wait."""
     validate_name(name)
@@ -1317,11 +1338,7 @@ def stop_module(name: str) -> tuple[bool, str]:
     if _stop_file(name).exists():
         return True, f"{name} is already shutting down"
 
-    try:
-        os.kill(pid, signal.SIGTERM)
-    except OSError as e:
-        return False, str(e)
-    return True, f"Stopping {name}"
+    return _request_stop(name, pid)
 
 
 # how long kill_module() waits for a killed module to be gone
@@ -1525,14 +1542,14 @@ def activate_module(name: str) -> tuple[bool, str]:
     return True, f"Activated {new_name}"
 
 
-def restart_module(name: str) -> tuple[bool, str]:
-    """Restarts a module. A stopped one is just started. For a running one, the stop can take long (e.g. a camera
-    warming up), so a detached job does it (manage.py restart_module, see run_restart()), and this returns right
-    away. The module shows as "stopping" and then "running". In systemd mode, systemd does all that, see
-    systemd_mode.restart_module()."""
+def restart_module(name: str, warmup: bool = False) -> tuple[bool, str]:
+    """Restarts a module. A stopped one is just started. For a running one, a detached job does it (manage.py
+    restart_module, see run_restart()), since that can take long, and this returns right away. If the job fails, e.g.
+    because the module refuses to restart, get_restart_error() has the reason.
+
+    A module with a control socket restarts itself in the same process, and cooled cameras that support it stay cold,
+    unless warmup is set."""
     validate_name(name)
-    if _systemd_mode():
-        return systemd_mode.restart_module(name)
     _run_dir().mkdir(parents=True, exist_ok=True)
     # the check for a running job and writing the lock must happen in one step, else two requests at the same time
     # both start a job
@@ -1542,22 +1559,29 @@ def restart_module(name: str) -> tuple[bool, str]:
             fcntl.flock(flock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             return False, f"{name} is already being restarted"
-        return _restart_module_locked(name)
+        return _restart_module_locked(name, warmup)
     finally:
         os.close(flock_fd)  # also releases the flock
 
 
-def _restart_module_locked(name: str) -> tuple[bool, str]:
-    if restart_in_progress(name):
+def _restart_module_locked(name: str, warmup: bool) -> tuple[bool, str]:
+    if restart_in_progress(name) or (get_control_status(name) or {}).get("restarting"):
         return False, f"{name} is already being restarted"
-    if get_module_status(name) == "stopped":
+    status = get_module_status(name)
+    if status == "unknown":  # systemd mode, pyobsd fails
+        return False, get_module_info(name).get("error", f"Status of {name} is unknown")
+    if status == "stopped":
         return start_module(name)
 
+    _restart_error_file(name).unlink(missing_ok=True)
+    args = [sys.executable, str(settings.BASE_DIR / "manage.py"), "restart_module", name]
+    if warmup:
+        args.append("--warmup")
     log_file = _restart_log_file(name)
     try:
         with open(log_file, "w") as log:
             proc = subprocess.Popen(
-                [sys.executable, str(settings.BASE_DIR / "manage.py"), "restart_module", name],
+                args,
                 cwd=settings.BASE_DIR,
                 start_new_session=True,  # survives this request, and a restart of web-admin (KillMode=process)
                 stdin=subprocess.DEVNULL,
@@ -1575,9 +1599,7 @@ def _restart_module_locked(name: str) -> tuple[bool, str]:
 
 
 def restart_in_progress(name: str) -> bool:
-    """Whether a restart job for name is still running. There is none in systemd mode."""
-    if _systemd_mode():
-        return False
+    """Whether a restart job for name is still running."""
     try:
         lock = json.loads(_restart_lock_file(name).read_text())
     except (OSError, ValueError):
@@ -1603,31 +1625,94 @@ def _is_zombie(pid: int) -> bool:
 _RESTART_STOP_TIMEOUT = 30.0
 
 
-def run_restart(name: str) -> tuple[bool, str]:
-    """The restart job itself, run detached by restart_module(): stops the module, waits until it is gone, starts
-    it again. Waits for the deadline from the stop file (at least _RESTART_STOP_TIMEOUT) and sends SIGKILL after
-    that, for modules with a pyobs-core that doesn't end itself."""
+# how long a module may take to answer "restart": it first checks in a new process that it would start again. The
+# same as pyobsd's
+_RESTART_REPLY_TIMEOUT = 70.0
+
+
+def run_restart(name: str, warmup: bool = False) -> tuple[bool, str]:
+    """The restart job itself, run detached by restart_module(). Keeps the reason if it fails, see
+    get_restart_error()."""
     try:
         validate_name(name)
-        pid = _read_pid(name)
-        if pid is not None and _is_alive(pid):
-            if not _stop_file(name).exists():
-                os.kill(pid, signal.SIGTERM)
-            default_deadline = time.time() + _RESTART_STOP_TIMEOUT
-            # keep the last deadline seen, the module removes its stop file a moment before it exits
-            requested: float | None = None
-            while _is_alive(pid):
-                requested = _read_stop_deadline(name) or requested
-                if time.time() >= max(default_deadline, requested or 0.0):
-                    ok, msg = kill_module(name)
-                    if not ok:
-                        return False, msg
-                    break
-                time.sleep(0.5)
-            _remove_run_files(name)
-        return start_module(name, _restart_job=True)
+        if _systemd_mode():
+            ok, msg = systemd_mode.restart_module(name, warmup)
+        else:
+            ok, msg = _run_restart_pid_mode(name, warmup)
+        if not ok:
+            _run_dir().mkdir(parents=True, exist_ok=True)
+            _restart_error_file(name).write_text(msg)
+        return ok, msg
     finally:
         _restart_lock_file(name).unlink(missing_ok=True)
+
+
+def _run_restart_pid_mode(name: str, warmup: bool) -> tuple[bool, str]:
+    """Lets the module restart itself. If it can't, stops it, waits until it is gone and starts it again: waits for
+    the deadline from the stop file (at least _RESTART_STOP_TIMEOUT) and sends SIGKILL after that, for modules with a
+    pyobs-core that doesn't end itself."""
+    pid = _read_pid(name)
+    if pid is not None and _is_alive(pid):
+        if (result := _restart_by_socket(name, pid, warmup)) is not None:
+            return result
+        if not _stop_file(name).exists():
+            ok, msg = _request_stop(name, pid)
+            if not ok:
+                return False, msg
+        default_deadline = time.time() + _RESTART_STOP_TIMEOUT
+        # keep the last deadline seen, the module removes its stop file a moment before it exits
+        requested: float | None = None
+        while _is_alive(pid):
+            requested = _read_stop_deadline(name) or requested
+            if time.time() >= max(default_deadline, requested or 0.0):
+                ok, msg = kill_module(name)
+                if not ok:
+                    return False, msg
+                break
+            time.sleep(0.5)
+        _remove_run_files(name)
+    return start_module(name, _restart_job=True)
+
+
+def _restart_by_socket(name: str, pid: int, warmup: bool) -> tuple[bool, str] | None:
+    """Asks a running module to restart itself. None if it needs a stop and start instead, like with "pyobsd restart":
+    it has no control socket or doesn't answer, is already stopping, or was started with another config file (e.g.
+    since it was deactivated)."""
+    status = get_control_status(name)
+    if not status or not status.get("ok") or status.get("stopping") or "start_time" not in status:
+        return None
+    if not _started_with_config(pid, name):
+        return None
+    try:
+        reply = control.request(_control_socket(name), "restart", timeout=_RESTART_REPLY_TIMEOUT, warmup=warmup)
+    except (OSError, ValueError):
+        return None
+    if reply.get("ok"):
+        return True, f"Restarting {name}"
+    return False, f"{name} refused to restart and goes on running: {reply.get('error')}"
+
+
+def _started_with_config(pid: int, name: str) -> bool:
+    try:
+        return any(os.path.basename(arg) == f"{name}.yaml" for arg in psutil.Process(pid).cmdline())
+    except psutil.Error:
+        return False
+
+
+def get_restart_error(name: str, control_status: dict[str, Any] | None = None) -> str | None:
+    """Why the last restart failed, None if it didn't or the module has started since."""
+    error_file = _restart_error_file(name)
+    try:
+        written = error_file.stat().st_mtime
+        error = error_file.read_text()
+    except OSError:
+        return None
+    start_time = _start_time_of(control_status)
+    return None if start_time is not None and start_time > written else error
+
+
+def _restart_error_file(name: str) -> Path:
+    return _run_dir() / f"{_active_name(name)}.restart.error"
 
 
 def _restart_lock_file(name: str) -> Path:

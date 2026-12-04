@@ -1,6 +1,6 @@
 # Plan: use the modules' control socket
 
-Status: step 1 implemented, the rest is proposed.
+Status: steps 1 and 2 implemented, the rest is proposed.
 Repos: pyobs-web-admin, pyobs-core
 
 The web-admin side of `../../../pyobs-core/specs/plans/2026-12-03-module-control-socket.md`, which has the design of the
@@ -72,8 +72,12 @@ Found by reading the code, not reproduced yet unless noted.
 - `restarting` is true while the job runs or while the socket says so.
 - **Stop (PID-file mode):** `stop` on the socket first, SIGTERM only if that fails. A module with a blocked event loop then
   shows as "stopping" and ends itself.
-- **Warm up first:** a menu next to Restart on the module page, only for modules with a socket. Sends `warmup`, or
-  `pyobsd restart --warmup`. The dashboard has no such option.
+- **Restart with warm-up:** a menu entry next to Restart on the module page, for every module with a socket, since
+  web-admin can't tell which modules can stay cold. It asks first: "Cooled cameras warm up before the restart, which can
+  take a long time. Other modules restart as usual." Sends `warmup`, or `pyobsd restart --warmup`. The dashboard has no
+  such option. This needs the field `control` in the status API, see "Status display".
+- **Showing a failed restart:** "(restart failed)" on the badge, the reason as its tooltip on the dashboard and in a box on
+  the module page.
 
 ### Status display
 
@@ -108,7 +112,7 @@ Each step is one PR.
 
 - [x] **1. Control status, versions after a restart.** The bug with the outdated packages, so it comes first and can be
   released on its own. Tests: same PID with a new start time, no socket, hanging socket.
-- [ ] **2. Restart and stop.** Tests: accepted, refused, no socket, job already running, `warmup`, blocked event loop.
+- [x] **2. Restart and stop.** Tests: accepted, refused, no socket, job already running, `warmup`, blocked event loop.
   By hand: both modes with a `DummyCamera`, and through a hub.
 - [ ] **3. Status display.**
 - [ ] **4. Log level and stacks.** Tests: arguments in both modes, invalid input, `pyobsd` too old or missing.

@@ -29,6 +29,8 @@ _STATUS_TTL = 1.0
 
 # a kill waits up to 5 s for the module to be gone, the rest returns once the job is queued
 _CONTROL_TIMEOUT = 30
+# pyobsd waits up to 70 s for a module to check whether it can restart
+_RESTART_TIMEOUT = 90
 
 
 class PyobsdError(Exception):
@@ -194,11 +196,11 @@ def config_stale(name: str, config_file: Path) -> bool | None:
 # ── control ──────────────────────────────────────────────────────────────────
 
 
-def _control(*args: str) -> tuple[bool, str]:
+def _control(*args: str, timeout: float = _CONTROL_TIMEOUT) -> tuple[bool, str]:
     # a pyobsd without the systemd mode, or one older than MIN_PYOBS_CORE, would do the wrong thing
     try:
         status_all()
-        result = _run(*args)
+        result = _run(*args, timeout=timeout)
     except PyobsdError as err:
         return False, str(err)
     finally:
@@ -220,6 +222,8 @@ def kill_module(name: str) -> tuple[bool, str]:
     return _control("stop", "--kill", name)
 
 
-def restart_module(name: str) -> tuple[bool, str]:
-    """Returns once the restart is queued. The module shows as stopping, then starting, then running."""
-    return _control("restart", "--no-wait", name)
+def restart_module(name: str, warmup: bool = False) -> tuple[bool, str]:
+    """Returns once the module restarts itself, or the restart is queued in systemd. Called by the restart job, since
+    the module's check whether it can restart takes a while, see services.run_restart()."""
+    options = ["--warmup"] if warmup else []
+    return _control("restart", "--no-wait", *options, name, timeout=_RESTART_TIMEOUT)
