@@ -30,6 +30,7 @@ Design principles
   otherwise need something ``pyobs-core`` already implements (config ``{include}``
   resolution -- see :doc:`features/acl`), the narrow piece of logic is vendored with a note
   on which upstream version it was synced against, rather than taking the dependency.
+  The same holds for the protocol of a module's control socket (``modules/control.py``), one line of JSON each way.
 * **No database.** Sessions are signed cookies
   (``SESSION_ENGINE = "django.contrib.sessions.backends.signed_cookies"``); all persistent
   state is either a pyobs module's own YAML config or the filesystem (PID files, log
@@ -59,6 +60,8 @@ Project layout
       services.py               All pyobs process and filesystem logic
       views.py                  HTML pages + JSON API endpoints
       proxy.py                  HTTP client for hub -> remote host calls
+      control.py                Client for the control socket of a running module
+      systemd_mode.py           Module control through pyobsd on hosts in systemd mode
       ejabberd.py               mod_http_api (status) + ejabberdctl (user management) client
       pyobs_config.py           Vendored {include}/anchor resolution from pyobs-core
       middleware.py              Login-required redirect + hub token auth

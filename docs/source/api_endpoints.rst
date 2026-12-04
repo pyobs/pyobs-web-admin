@@ -60,10 +60,12 @@ Status
      - ``/api/statuses/``
      - All modules. ``{"modules": [{"name", "status", "stats", "comm_user"}, ...]}``.
        ``stats`` is ``null`` unless ``status == "running"``, otherwise
-       ``{"pid", "cpu_percent", "memory_mb", "uptime_seconds"}``.
+       ``{"pid", "cpu_percent", "memory_mb", "uptime_seconds"}``. Each module also has ``restarting``,
+       ``restart_error`` (why the last restart failed, or ``null``), ``remarks`` (list of problems of a running
+       module) and ``control`` (what the module said on its control socket, or ``null``).
    * - GET
      - ``/api/modules/<name>/status/``
-     - One module. ``{"status": ..., "stats": ...|null}``.
+     - One module. ``{"status": ..., "stats": ...|null}``, with the same further fields as above.
 
 Control
 *******
