@@ -1,7 +1,7 @@
 # Plan: use the modules' control socket
 
-Status: implemented, not released yet. The behavior is described in `../design/module-shutdown.md`. Not checked on a
-host in systemd mode, and the duration of "Restart all" on a small host is not measured.
+Status: implemented, released in 2.7.0. The behavior is described in `../design/module-shutdown.md`. Checked on a
+host in systemd mode; the duration of "Restart all" on a small host is not measured.
 Repos: pyobs-web-admin, pyobs-core
 
 The web-admin side of `../../../pyobs-core/specs/plans/2026-12-03-module-control-socket.md`, which has the design of the

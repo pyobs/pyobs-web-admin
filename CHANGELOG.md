@@ -9,6 +9,8 @@ Entries for releases before this file existed were generated from commit subject
 
 ## [Unreleased]
 
+## [2.7.0] - 2026-12-04
+
 ### Added
 
 - Module page: change the log level of a running module for a while, also for a single logger (Logs tab), and show
