@@ -27,6 +27,9 @@ On the first signal the module also starts a watchdog that ends the process afte
 
 - **Status**: live PID + stop file = `stopping`. The status APIs add `stop_deadline` and `restarting`. `stopping`
   counts as running for stats, the dashboard counters, the fleet overview and the sidebar order.
+- **Remarks**: for a running module with a control socket, the status APIs add `remarks`, worded like `pyobsd status`:
+  no answer, event loop blocked for more than 3 s, a module state other than ready with its error, not connected.
+  None while it starts, restarts or stops. The UI shows the badge in yellow then.
 - **Stop**: `stop` on the module's control socket (pyobs-core >= 2.37), which also ends a module with a blocked event
   loop. SIGTERM if there is no socket or it doesn't answer. Then return. Neither if the stop file already exists (a
   module with an older pyobs-core would get killed by a second SIGTERM).

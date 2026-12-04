@@ -1157,6 +1157,38 @@ def get_control_statuses(names: list[str]) -> dict[str, dict[str, Any] | None]:
         return dict(zip(names, pool.map(get_control_status, names)))
 
 
+# an event loop that has not run for this long is worth a remark, the same as for pyobsd
+_LOOP_BLOCKED_SECONDS = 3.0
+
+
+def get_status_remarks(status: str, control_status: dict[str, Any] | None, restarting: bool = False) -> list[str]:
+    """What is worth a remark next to the status of a running module, worded like "pyobsd status": no answer, a
+    blocked event loop, or per module its state and error, or a lost connection. Nothing while it starts, restarts or
+    stops, since all of that is expected then."""
+    if status != "running" or restarting or not control_status:
+        return []
+    if not control_status.get("ok"):
+        return [control_status.get("error") or "no answer"]
+    blocked = control_status.get("loop_blocked") or 0.0
+    if blocked > _LOOP_BLOCKED_SECONDS:
+        wait = f"{int(blocked)} s" if blocked < 120 else f"{round(blocked / 60)} min"
+        return [f"event loop blocked for {wait}"]
+    if control_status.get("stopping"):
+        return []
+    modules = control_status.get("modules") or []
+    remarks = []
+    for module in modules:
+        if module.get("state") != "ready":
+            remark = f"{module.get('state')}: {module['error']}" if module.get("error") else str(module.get("state"))
+        elif module.get("connected") is False:
+            remark = "not connected"
+        else:
+            continue
+        # one process can run several modules (MultiModule)
+        remarks.append(f"{module.get('name')} {remark}" if len(modules) > 1 else remark)
+    return remarks
+
+
 def _start_time_of(control_status: dict[str, Any] | None) -> float | None:
     """Epoch seconds of the module's last start or restart, None if unknown."""
     start_time = (control_status or {}).get("start_time")

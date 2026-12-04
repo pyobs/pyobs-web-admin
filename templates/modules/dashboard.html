@@ -140,6 +140,7 @@ function statusText(m) {
   // module still running in PID-file mode, and why pyobsd's status is unknown
   if (m.restarting || m.auto_restart) text += ' (restarting)';
   if (m.restart_error) text += ' (restart failed)';
+  text += remarksText(m);
   if (m.restarts > 0) text += ` (${m.restarts} restarts)`;
   if (m.mode === 'pid') text += ' (pid mode)';
   if (m.error) text += ` (${m.error})`;
@@ -274,10 +275,10 @@ async function refreshAllStatuses(maxAgeMs = 0) {
     data.modules.forEach(m => {
       statusMap[m.name] = m.status;
       document.querySelectorAll(`.status-badge[data-module="${m.name}"]`).forEach(badge => {
-        const cls = STATUS_COLORS[m.status] || 'secondary';
+        const cls = m.remarks?.length ? 'warning' : STATUS_COLORS[m.status] || 'secondary';
         badge.className = `badge rounded-pill status-badge ${m.status} bg-${cls}`;
         badge.textContent = statusText(m);
-        badge.title = m.restart_error || '';
+        badge.title = [...(m.remarks || []), m.restart_error].filter(Boolean).join('\n');
       });
       const ramEl = document.querySelector(`.module-ram[data-module="${m.name}"]`);
       const cpuEl = document.querySelector(`.module-cpu[data-module="${m.name}"]`);

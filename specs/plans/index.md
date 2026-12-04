@@ -37,4 +37,4 @@ Implementation plans, checklist-style. A plan moves/folds into `design/` once it
   (Repos: pyobs-web-admin, pyobs-core)
 - [2026-12-04-module-control-socket.md](2026-12-04-module-control-socket.md) — restart modules through their control
   socket so cameras stay cold, show errors and blocked event loops, log level and stacks. Needs pyobs-core 2.37.2.
-  **steps 1 and 2 implemented, rest proposed** (Repos: pyobs-web-admin, pyobs-core)
+  **steps 1 to 3 implemented, rest proposed** (Repos: pyobs-web-admin, pyobs-core)

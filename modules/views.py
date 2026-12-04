@@ -453,9 +453,11 @@ _ALIVE = ("running", "starting", "stopping")
 
 def _stop_info(name: str, status: str, control_status: dict | None) -> dict:
     # in systemd mode also mode, restarts, auto_restart and error, see services.get_module_info
+    restarting = services.restart_in_progress(name) or bool((control_status or {}).get("restarting"))
     return {
         "stop_deadline": services.get_stop_deadline(name) if status == "stopping" else None,
-        "restarting": services.restart_in_progress(name) or bool((control_status or {}).get("restarting")),
+        "restarting": restarting,
+        "remarks": services.get_status_remarks(status, control_status, restarting),
         "restart_error": services.get_restart_error(name, control_status),
         "control": control_status,
         **services.get_module_info(name),

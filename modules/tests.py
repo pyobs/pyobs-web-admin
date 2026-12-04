@@ -2637,6 +2637,61 @@ class ControlStatusTests(unittest.TestCase):
         self.assertTrue(services.config_stale("camera", self._reply(now - 101)))
 
 
+class StatusRemarksTests(unittest.TestCase):
+    """What the status of a running module is worth a remark, from its control socket. Worded like "pyobsd status"."""
+
+    @staticmethod
+    def _control(*modules, loop_blocked=0.0, stopping=False):
+        modules = modules or ({"name": "cam", "state": "ready", "error": "", "connected": True},)
+        return {"ok": True, "loop_blocked": loop_blocked, "stopping": stopping, "modules": list(modules)}
+
+    @staticmethod
+    def _module(name="cam", state="ready", error="", connected=True):
+        return {"name": name, "state": state, "error": error, "connected": connected}
+
+    def test_nothing_to_say(self):
+        self.assertEqual(services.get_status_remarks("running", self._control()), [])
+        self.assertEqual(services.get_status_remarks("running", self._control(self._module(connected=None))), [])
+        self.assertEqual(services.get_status_remarks("running", self._control(loop_blocked=2.9)), [])
+        self.assertEqual(services.get_status_remarks("running", None), [])
+
+    def test_no_answer(self):
+        self.assertEqual(services.get_status_remarks("running", {"ok": False, "error": "no answer"}), ["no answer"])
+
+    def test_blocked_event_loop_is_the_only_remark(self):
+        control = self._control(self._module(connected=False), loop_blocked=119.5)
+        self.assertEqual(services.get_status_remarks("running", control), ["event loop blocked for 119 s"])
+        control = self._control(loop_blocked=130.0)
+        self.assertEqual(services.get_status_remarks("running", control), ["event loop blocked for 2 min"])
+
+    def test_module_state_and_connection(self):
+        control = self._control(self._module(state="error", error="camera is gone", connected=False))
+        self.assertEqual(services.get_status_remarks("running", control), ["error: camera is gone"])
+        control = self._control(self._module(state="starting"))
+        self.assertEqual(services.get_status_remarks("running", control), ["starting"])
+        control = self._control(self._module(connected=False))
+        self.assertEqual(services.get_status_remarks("running", control), ["not connected"])
+
+    def test_multi_module_names_the_module(self):
+        control = self._control(self._module("a"), self._module("b", connected=False))
+        self.assertEqual(services.get_status_remarks("running", control), ["b not connected"])
+
+    def test_only_for_a_running_module(self):
+        control = self._control(self._module(connected=False), loop_blocked=60.0)
+        for status in ("stopping", "starting", "failed", "stopped"):
+            self.assertEqual(services.get_status_remarks(status, control), [], status)
+        self.assertEqual(services.get_status_remarks("running", control, restarting=True), [])
+
+    def test_in_status_api(self):
+        control = self._control(self._module(connected=False))
+        with patch("modules.services.restart_in_progress", return_value=False), \
+                patch("modules.services.get_restart_error", return_value=None), \
+                patch("modules.services.get_module_info", return_value={}):
+            self.assertEqual(views._stop_info("cam", "running", control)["remarks"], ["not connected"])
+            control["restarting"] = True
+            self.assertEqual(views._stop_info("cam", "running", control)["remarks"], [])
+
+
 # ── get_module_versions / stale_packages ───────────────────────────────────────
 
 class GetModuleVersionsFileTests(unittest.TestCase):
