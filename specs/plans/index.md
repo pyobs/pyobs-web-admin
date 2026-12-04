@@ -35,3 +35,6 @@ Implementation plans, checklist-style. A plan moves/folds into `design/` once it
 - [2026-11-26-pyobsd-systemd-mode.md](2026-11-26-pyobsd-systemd-mode.md) — control modules through `pyobsd`
   on hosts in pyobsd's systemd mode, logs matched by unit. Needs pyobs-core 2.30.1. **implemented** (2.5.0)
   (Repos: pyobs-web-admin, pyobs-core)
+- [2026-12-04-module-control-socket.md](2026-12-04-module-control-socket.md) — restart modules through their control
+  socket so cameras stay cold, show errors and blocked event loops, log level and stacks. Needs pyobs-core 2.37.2.
+  **implemented** (2.7.0) (Repos: pyobs-web-admin, pyobs-core)

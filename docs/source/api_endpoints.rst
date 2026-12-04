@@ -60,10 +60,12 @@ Status
      - ``/api/statuses/``
      - All modules. ``{"modules": [{"name", "status", "stats", "comm_user"}, ...]}``.
        ``stats`` is ``null`` unless ``status == "running"``, otherwise
-       ``{"pid", "cpu_percent", "memory_mb", "uptime_seconds"}``.
+       ``{"pid", "cpu_percent", "memory_mb", "uptime_seconds"}``. Each module also has ``restarting``,
+       ``restart_error`` (why the last restart failed, or ``null``), ``remarks`` (list of problems of a running
+       module) and ``control`` (what the module said on its control socket, or ``null``).
    * - GET
      - ``/api/modules/<name>/status/``
-     - One module. ``{"status": ..., "stats": ...|null}``.
+     - One module. ``{"status": ..., "stats": ...|null}``, with the same further fields as above.
 
 Control
 *******
@@ -83,7 +85,14 @@ Control
      - Same shape as start.
    * - POST
      - ``/api/modules/<name>/restart/``
-     - Same shape as start.
+     - Same shape as start. Optional body ``{"warmup": true}``: cooled cameras warm up first.
+   * - POST
+     - ``/api/modules/<name>/log-level/``
+     - Body ``{"level": "debug", "logger": "", "minutes": 30}``, ``logger`` and ``minutes`` (1 to 1440) optional. Same
+       response shape as start. Needs pyobs-core 2.37 or newer.
+   * - GET
+     - ``/api/modules/<name>/stacks/``
+     - Where every thread and task of the running module is, as text in ``output``. Needs pyobs-core 2.37 or newer.
    * - POST
      - ``/api/modules/<name>/activate/``
      - Enables the module (survives *Start All*); same response shape as start.

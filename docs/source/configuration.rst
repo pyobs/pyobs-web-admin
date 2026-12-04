@@ -48,7 +48,8 @@ pyobs paths
     PYOBS_LOG_LEVEL = "info"                    # log level passed to pyobs on start
     PYOBS_LOG_BACKEND = None                    # None: auto-detect "file" vs "journald"
                                                  # -- see the Logging page
-    PYOBSD_EXEC = "/opt/pyobs/venv/bin/pyobsd" # path to pyobsd, only used in systemd mode
+    PYOBSD_EXEC = "/opt/pyobs/venv/bin/pyobsd" # path to pyobsd, for systemd mode and for log level and stacks.
+                                                 # If not set, PID-file mode uses the one next to PYOBS_EXEC
 
 systemd mode
 ************
@@ -58,8 +59,9 @@ If pyobsd's config file (:file:`/etc/pyobs.yaml`, written by ``pyobsd setup``) s
 the same file and then calls ``PYOBSD_EXEC`` for everything, instead of starting pyobs itself and reading PID
 files:
 
-- Start, Stop and Restart run ``pyobsd start|stop|restart --no-wait <module>`` and return right away. Kill runs
-  ``pyobsd stop --kill <module>``.
+- Start and Stop run ``pyobsd start|stop --no-wait <module>`` and return right away. Restart runs
+  ``pyobsd restart --no-wait <module>`` (with ``--warmup`` for *Restart with warm-up*) as a background job, since a
+  module first checks that it can restart. Kill runs ``pyobsd stop --kill <module>``.
 - The status comes from ``pyobsd status --json``, once per poll. Besides **running**, **stopping** and
   **stopped**, a module can be **starting** (not open yet) or **failed** (stopped after an error, "restarting"
   while systemd waits to start it again), with the number of restarts. A module still running in PID-file mode

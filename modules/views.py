@@ -451,11 +451,15 @@ def acl_matrix(request):
 _ALIVE = ("running", "starting", "stopping")
 
 
-def _stop_info(name: str, status: str) -> dict:
+def _stop_info(name: str, status: str, control_status: dict | None) -> dict:
     # in systemd mode also mode, restarts, auto_restart and error, see services.get_module_info
+    restarting = services.restart_in_progress(name) or bool((control_status or {}).get("restarting"))
     return {
         "stop_deadline": services.get_stop_deadline(name) if status == "stopping" else None,
-        "restarting": services.restart_in_progress(name),
+        "restarting": restarting,
+        "remarks": services.get_status_remarks(status, control_status, restarting),
+        "restart_error": services.get_restart_error(name, control_status),
+        "control": control_status,
         **services.get_module_info(name),
     }
 
@@ -464,10 +468,12 @@ def _installed_pyobs_versions() -> dict[str, str]:
     return {p["name"]: p["version"] for p in services.list_pyobs_packages_cached()}
 
 
-def _versions_and_outdated(name: str, status: str, installed: dict[str, str]) -> tuple[dict[str, str] | None, list[str] | None]:
+def _versions_and_outdated(
+    name: str, status: str, installed: dict[str, str], control_status: dict | None
+) -> tuple[dict[str, str] | None, list[str] | None]:
     if status != "running":
         return None, None
-    versions = services.get_module_versions(name)
+    versions = services.get_module_versions(name, control_status)
     if versions is None:
         return None, None
     return versions, services.stale_packages(versions, installed)
@@ -482,15 +488,19 @@ def api_all_statuses(request):
     # Fetched once per request, not per module -- get_module_versions is PID-cached and the
     # `pip list` behind `installed` is TTL-cached (list_pyobs_packages_cached).
     installed = _installed_pyobs_versions()
+    statuses = {m: services.get_module_status(m) for m in modules}
+    # all at once, see get_control_statuses
+    controls = services.get_control_statuses([m for m in modules if statuses[m] in _ALIVE])
     result = []
     for m in modules:
-        status = services.get_module_status(m)
-        stats = services.get_module_stats(m) if status in _ALIVE else None
-        versions, outdated = _versions_and_outdated(m, status, installed)
-        config_stale = services.config_stale(m) if status == "running" else None
+        status = statuses[m]
+        control = controls.get(m)
+        stats = services.get_module_stats(m, control) if status in _ALIVE else None
+        versions, outdated = _versions_and_outdated(m, status, installed, control)
+        config_stale = services.config_stale(m, control) if status == "running" else None
         result.append({
             "name": m, "status": status, "stats": stats, "comm_user": services.get_comm_user(m),
-            "versions": versions, "outdated": outdated, "config_stale": config_stale, **_stop_info(m, status),
+            "versions": versions, "outdated": outdated, "config_stale": config_stale, **_stop_info(m, status, control),
         })
     return JsonResponse({"modules": result, "installed": installed})
 
@@ -502,13 +512,14 @@ def api_status(request, name: str):
         return _proxy(host, "GET", f"/api/modules/{name}/status/")
     _get_module_or_404(name)
     status = services.get_module_status(name)
-    stats = services.get_module_stats(name) if status in _ALIVE else None
+    control = services.get_control_status(name) if status in _ALIVE else None
+    stats = services.get_module_stats(name, control) if status in _ALIVE else None
     installed = _installed_pyobs_versions()
-    versions, outdated = _versions_and_outdated(name, status, installed)
-    config_stale = services.config_stale(name) if status == "running" else None
+    versions, outdated = _versions_and_outdated(name, status, installed, control)
+    config_stale = services.config_stale(name, control) if status == "running" else None
     return JsonResponse({
         "status": status, "stats": stats, "versions": versions, "outdated": outdated,
-        "installed": installed, "config_stale": config_stale, **_stop_info(name, status),
+        "installed": installed, "config_stale": config_stale, **_stop_info(name, status, control),
     })
 
 
@@ -547,10 +558,16 @@ def api_kill(request, name: str):
 @require_POST
 def api_restart(request, name: str):
     host = _active_host(request)
+    try:
+        body = json.loads(request.body or b"{}") if request.content_type == "application/json" else {}
+        warmup = body.get("warmup") is True
+    except (ValueError, AttributeError):
+        return JsonResponse({"success": False, "output": "Invalid request"}, status=400)
     if host:
-        return _proxy(host, "POST", f"/api/modules/{name}/restart/")
+        kwargs = {"json": {"warmup": True}} if warmup else {}
+        return _proxy(host, "POST", f"/api/modules/{name}/restart/", **kwargs)
     _get_module_or_404(name)
-    success, output = services.restart_module(name)
+    success, output = services.restart_module(name, warmup=warmup)
     return JsonResponse({"success": success, "output": output})
 
 
@@ -571,6 +588,40 @@ def api_deactivate(request, name: str):
         return _proxy(host, "POST", f"/api/modules/{name}/deactivate/")
     _get_module_or_404(name)
     success, output = services.deactivate_module(name)
+    return JsonResponse({"success": success, "output": output})
+
+
+# ── Diagnostics API ───────────────────────────────────────────────────────────
+
+@require_POST
+def api_log_level(request, name: str):
+    try:
+        data = json.loads(request.body or b"{}")
+        if not isinstance(data, dict):
+            raise ValueError("Not a JSON object")
+    except ValueError:
+        return JsonResponse({"success": False, "output": "Invalid request"}, status=400)
+    host = _active_host(request)
+    if host:
+        # longer than the remote host waits for its pyobsd
+        return _proxy(host, "POST", f"/api/modules/{name}/log-level/", json=data, timeout=20)
+    _get_module_or_404(name)
+    try:
+        success, output = services.set_log_level(
+            name, data.get("level", ""), data.get("logger", ""), data.get("minutes", 30)
+        )
+    except ValueError as e:
+        return JsonResponse({"success": False, "output": str(e)}, status=400)
+    return JsonResponse({"success": success, "output": output})
+
+
+@require_GET
+def api_stacks(request, name: str):
+    host = _active_host(request)
+    if host:
+        return _proxy(host, "GET", f"/api/modules/{name}/stacks/", timeout=25)
+    _get_module_or_404(name)
+    success, output = services.get_stacks(name)
     return JsonResponse({"success": success, "output": output})
 
 

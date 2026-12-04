@@ -9,6 +9,34 @@ Entries for releases before this file existed were generated from commit subject
 
 ## [Unreleased]
 
+## [2.7.0] - 2026-12-04
+
+### Added
+
+- Module page: change the log level of a running module for a while, also for a single logger (Logs tab), and show
+  where all its threads and tasks are (Overview tab). Needs `pyobsd` from pyobs-core 2.37 or newer, also in PID-file
+  mode. New endpoints `log-level` and `stacks`.
+- Dashboard and module page show a running module whose event loop is blocked, that doesn't answer, has lost its
+  connection or is not ready (with its error), with a yellow badge. Needs pyobs-core 2.37 or newer in the module. The
+  status API has the new field `remarks`.
+
+### Changed
+
+- Restart: a module with pyobs-core 2.37 or newer restarts in the same process, and cooled cameras that support it stay
+  cold, also with the "Restart all/outdated/config" buttons. The module page has a "Restart with warm-up" entry. A
+  changed `PYOBS_LOG_LEVEL` only applies after a stop and start.
+- If a restart fails, e.g. because the module refuses it over an error in its config, the dashboard and the module page
+  say so. The status API has the new fields `restart_error` and `control`.
+- Systemd mode: Restart no longer waits for the module's check of its config, so it no longer shows an error on a slow
+  host although the module restarts.
+- PID-file mode: Stop also ends a module whose event loop is blocked.
+
+### Fixed
+
+- A module that restarts itself (pyobs-core 2.37 or newer, e.g. by `pyobsd restart`) keeps its process ID. Its packages
+  no longer stay flagged as outdated after that, and in PID-file mode its uptime and the "config changed" flag are those
+  of the restart. web-admin asks the running module on its control socket for this.
+
 ## [2.6.0] - 2026-12-02
 
 ### Added

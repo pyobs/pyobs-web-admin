@@ -334,6 +334,19 @@ function toggleTheme() {
 }
 updateThemeIcons();
 
+// remarks of the status API (a blocked event loop, a module's error, ...), long ones cut for a badge; hosts with an
+// older web-admin send none
+const REMARK_LENGTH = 60;
+
+function shortRemark(remark) {
+  const line = remark.replace(/\s+/g, ' ');
+  return line.length > REMARK_LENGTH ? `${line.slice(0, REMARK_LENGTH - 1)}…` : line;
+}
+
+function remarksText(m) {
+  return (m.remarks || []).map(r => ` (${shortRemark(r)})`).join('');
+}
+
 // ── Module statuses (shared by the sidebar and the dashboard) ─────────────────
 // One request serves both pollers: a result younger than maxAgeMs is reused, and a request
 // already in flight is awaited rather than duplicated. Each full status call costs the host

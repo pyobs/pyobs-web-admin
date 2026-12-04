@@ -27,9 +27,18 @@
     <button id="start-btn" class="btn btn-success btn-sm" onclick="controlModule('start')" disabled>
       <i class="bi bi-play-fill me-1"></i>Start
     </button>
-    <button id="restart-btn" class="btn btn-warning btn-sm" onclick="controlModule('restart')" disabled>
-      <i class="bi bi-arrow-repeat me-1"></i>Restart
-    </button>
+    <div class="btn-group">
+      <button id="restart-btn" class="btn btn-warning btn-sm" onclick="controlModule('restart')" disabled>
+        <i class="bi bi-arrow-repeat me-1"></i>Restart
+      </button>
+      <button id="restart-menu-btn" type="button" class="btn btn-warning btn-sm dropdown-toggle dropdown-toggle-split d-none"
+              data-bs-toggle="dropdown" aria-expanded="false" disabled>
+        <span class="visually-hidden">More ways to restart</span>
+      </button>
+      <ul class="dropdown-menu">
+        <li><button class="dropdown-item" onclick="controlModule('restart', true)">Restart with warm-up</button></li>
+      </ul>
+    </div>
     <button id="stop-btn" class="btn btn-danger btn-sm" onclick="controlModule('stop')" disabled>
       <i class="bi bi-stop-fill me-1"></i>Stop
     </button>
@@ -80,6 +89,8 @@
   <!-- Overview Tab -->
   <div class="tab-pane fade show active" id="tab-overview">
     <div id="action-output" class="alert d-none mb-3" role="alert"></div>
+    <div id="restart-error" class="alert alert-danger d-none mb-3" role="alert" style="white-space: pre-wrap"></div>
+    <div id="status-remarks" class="alert alert-warning d-none mb-3" role="alert" style="white-space: pre-wrap"></div>
     <table class="table table-sm table-bordered w-auto">
       <tbody>
         <tr><th class="text-muted fw-normal pe-4">Config</th><td class="font-monospace small">{{ config_dir }}/{{ module_name }}.yaml</td></tr>
@@ -99,6 +110,9 @@
           </td>
         </tr>
         {% endif %}
+        <tr id="stat-stacks-row" class="d-none"><th class="text-muted fw-normal pe-4">Stacks</th>
+          <td><button type="button" class="btn btn-outline-secondary btn-sm" onclick="showStacks()"
+                      title="Where every thread and task of the module is, e.g. if it hangs">Show stacks</button></td></tr>
         <tr><th class="text-muted fw-normal pe-4">Log messages</th>
           <td>
             <div class="d-flex gap-3 flex-wrap">
@@ -116,6 +130,26 @@
 
   <!-- Logs Tab -->
   <div class="tab-pane fade" id="tab-logs">
+  <form id="module-level-form" class="d-flex gap-2 mb-3 flex-wrap align-items-center d-none" onsubmit="setModuleLogLevel(event)">
+    <span class="text-muted small" title="What the running module logs, not what is shown below">Module log level</span>
+    <select id="module-level" class="form-select form-select-sm w-auto" aria-label="Log level">
+      <option value="debug">DEBUG</option>
+      <option value="info">INFO</option>
+      <option value="warning">WARNING</option>
+      <option value="error">ERROR</option>
+      <option value="critical">CRITICAL</option>
+    </select>
+    <input type="text" id="module-level-logger" class="form-control form-control-sm" style="max-width:240px"
+           placeholder="Logger (default: all)" aria-label="Logger">
+    <div class="input-group input-group-sm w-auto">
+      <span class="input-group-text">for</span>
+      <input type="number" id="module-level-minutes" class="form-control" style="max-width:90px" value="30" min="1" max="1440"
+             required aria-label="Minutes">
+      <span class="input-group-text">min</span>
+    </div>
+    <button type="submit" id="module-level-btn" class="btn btn-outline-secondary btn-sm">Set</button>
+    <span id="module-level-result" class="small" style="white-space: pre-wrap"></span>
+  </form>
   <div id="log-container">
     <div class="d-flex gap-2 mb-3 flex-wrap align-items-center">
       <input type="text" id="log-filter" class="form-control" style="max-width:220px" placeholder="Filter text…">
@@ -272,6 +306,22 @@ Loading…</pre>
 </div>
 {% endif %}
 
+<div class="modal fade" id="stacks-modal" tabindex="-1">
+  <div class="modal-dialog modal-xl modal-dialog-scrollable">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title">Stacks of {{ module_name }}</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body"><pre id="stacks-output" class="small mb-0" style="white-space: pre-wrap; word-break: break-all"></pre></div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline-secondary" onclick="showStacks()">Refresh</button>
+        <button type="button" id="stacks-copy-btn" class="btn btn-primary" onclick="copyStacks()" disabled>Copy</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 {{ other_modules|json_script:"acl-tab-other-modules-data" }}
 {% endblock %}
 
@@ -301,6 +351,8 @@ function statusText(data) {
   // systemd mode: auto_restart while systemd waits to start a failed module again, restarts since boot, a
   // module still running in PID-file mode, and why pyobsd's status is unknown
   if (data.restarting || data.auto_restart) text += ' (restarting)';
+  if (data.restart_error) text += ' (restart failed)';
+  text += remarksText(data);
   if (data.restarts > 0) text += ` (${data.restarts} restarts)`;
   if (data.mode === 'pid') text += ' (pid mode)';
   if (data.error) text += ` (${data.error})`;
@@ -313,7 +365,13 @@ async function updateStatus() {
   const badge = document.getElementById('status-badge');
   const colors = {running: 'success', starting: 'info', stopping: 'warning', failed: 'danger', stopped: 'danger', unknown: 'secondary'};
   badge.textContent = statusText(data);
-  badge.className = `badge fs-6 bg-${colors[data.status] || 'secondary'}`;
+  const remarks = data.remarks || [];
+  badge.className = `badge fs-6 text-wrap text-start bg-${remarks.length ? 'warning' : colors[data.status] || 'secondary'}`;
+  // in full below, if the badge had to cut one
+  const cut = remarks.some(r => shortRemark(r) !== r);
+  const remarksBox = document.getElementById('status-remarks');
+  remarksBox.classList.toggle('d-none', !cut);
+  remarksBox.textContent = cut ? remarks.join('\n') : '';
   const running = data.status === 'running';
   const stopping = data.status === 'stopping';
   const starting = data.status === 'starting';
@@ -321,10 +379,27 @@ async function updateStatus() {
   // systemd mode: pyobsd refuses a module still running in PID-file mode, it has to be stopped that way
   const pidMode = data.mode === 'pid';
   document.getElementById('start-btn').disabled = running || stopping || starting || unknown || data.restarting;
-  document.getElementById('restart-btn').disabled = !running || data.restarting || pidMode;
+  const restartBtn = document.getElementById('restart-btn');
+  restartBtn.disabled = !running || data.restarting || pidMode;
+  // warming up first is only a choice for a module that restarts itself, the others are stopped and started
+  const canRestartItself = Boolean(data.control && data.control.ok);
+  const menuBtn = document.getElementById('restart-menu-btn');
+  menuBtn.classList.toggle('d-none', !canRestartItself);
+  menuBtn.disabled = restartBtn.disabled;
+  restartBtn.classList.toggle('rounded-1', !canRestartItself);
+  const errorBox = document.getElementById('restart-error');
+  errorBox.classList.toggle('d-none', !data.restart_error);
+  errorBox.textContent = data.restart_error ? `Restart failed: ${data.restart_error}` : '';
+  const output = document.getElementById('action-output');
+  // the "Restarting …" message is wrong once the restart has failed
+  if (data.restart_error && output.dataset.action === 'restart') output.classList.add('d-none');
   // a starting module or one waiting for an automatic restart can be stopped, too
   document.getElementById('stop-btn').disabled = !(running || starting || data.auto_restart) || pidMode;
   document.getElementById('kill-btn').classList.toggle('d-none', !(stopping || starting) || pidMode);
+  // for a running process with a control socket, also one that doesn't answer or hangs while stopping
+  const hasSocket = Boolean(data.control);
+  document.getElementById('stat-stacks-row').classList.toggle('d-none', !hasSocket);
+  document.getElementById('module-level-form').classList.toggle('d-none', !hasSocket);
   const memRow = document.getElementById('stat-memory-row');
   const cpuRow = document.getElementById('stat-cpu-row');
   const pidRow = document.getElementById('stat-pid-row');
@@ -584,19 +659,25 @@ async function toggleActive(action) {
 }
 
 // ── Start / Stop ──────────────────────────────────────────────────────────────
-async function controlModule(action) {
+async function controlModule(action, warmup = false) {
+  if (warmup && !confirm(`Restart ${MODULE} with warm-up?\n\nCooled cameras warm up before the restart, which can take a long time. Other modules restart as usual.`)) return;
   if (action === 'kill' && !confirm(`Kill ${MODULE} right away? This cuts its shutdown short, e.g. a camera stays cold.`)) return;
   const btn = document.getElementById(`${action}-btn`);
   btn.disabled = true;
   const out = document.getElementById('action-output');
+  out.dataset.action = action;
+  document.getElementById('restart-error').classList.add('d-none');
   out.className = 'alert alert-secondary mb-3';
   out.textContent = `${{start: 'Starting', stop: 'Stopping', restart: 'Restarting', kill: 'Killing'}[action] ?? action}…`;
   out.classList.remove('d-none');
 
   try {
+    const headers = {'X-CSRFToken': getCsrfToken()};
+    if (warmup) headers['Content-Type'] = 'application/json';
     const resp = await fetch(`/api/modules/${MODULE}/${action}/`, {
       method: 'POST',
-      headers: {'X-CSRFToken': getCsrfToken()},
+      headers,
+      body: warmup ? JSON.stringify({warmup: true}) : undefined,
     });
     const data = await resp.json();
     out.className = `alert mb-3 alert-${data.success ? 'success' : 'danger'}`;
@@ -608,6 +689,60 @@ async function controlModule(action) {
 
   btn.disabled = false;
   await updateStatus();
+}
+
+// ── Log level and stacks ──────────────────────────────────────────────────────
+// the module's answer, or why there is none, e.g. from a hub's host with an older web-admin
+async function diagnosticsRequest(path, options) {
+  try {
+    const data = await (await fetch(`/api/modules/${MODULE}/${path}/`, options)).json();
+    return {success: Boolean(data.success), output: data.output || data.error || ''};
+  } catch (e) {
+    return {success: false, output: `Request failed: ${e}`};
+  }
+}
+
+async function setModuleLogLevel(event) {
+  event.preventDefault();
+  const button = document.getElementById('module-level-btn');
+  const result = document.getElementById('module-level-result');
+  button.disabled = true;
+  result.textContent = '';
+  const data = await diagnosticsRequest('log-level', {
+    method: 'POST',
+    headers: {'X-CSRFToken': getCsrfToken(), 'Content-Type': 'application/json'},
+    body: JSON.stringify({
+      level: document.getElementById('module-level').value,
+      logger: document.getElementById('module-level-logger').value.trim(),
+      minutes: Number(document.getElementById('module-level-minutes').value),
+    }),
+  });
+  result.className = `small ${data.success ? 'text-success' : 'text-danger'}`;
+  result.textContent = data.output || (data.success ? 'Done.' : 'Command failed.');
+  button.disabled = false;
+}
+
+async function showStacks() {
+  const output = document.getElementById('stacks-output');
+  const copy = document.getElementById('stacks-copy-btn');
+  bootstrap.Modal.getOrCreateInstance(document.getElementById('stacks-modal')).show();
+  output.textContent = 'Loading…';
+  copy.disabled = true;
+  copy.textContent = 'Copy';
+  const data = await diagnosticsRequest('stacks');
+  output.textContent = data.output || 'No output.';
+  copy.disabled = !data.success;
+}
+
+function copyStacks() {
+  // by selecting it: navigator.clipboard only exists over https
+  const range = document.createRange();
+  range.selectNodeContents(document.getElementById('stacks-output'));
+  const selection = window.getSelection();
+  selection.removeAllRanges();
+  selection.addRange(range);
+  const copied = document.execCommand('copy');
+  document.getElementById('stacks-copy-btn').textContent = copied ? 'Copied' : 'Selected, press Ctrl+C';
 }
 
 // ── Logs ──────────────────────────────────────────────────────────────────────
