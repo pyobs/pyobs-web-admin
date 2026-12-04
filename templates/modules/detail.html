@@ -27,9 +27,18 @@
     <button id="start-btn" class="btn btn-success btn-sm" onclick="controlModule('start')" disabled>
       <i class="bi bi-play-fill me-1"></i>Start
     </button>
-    <button id="restart-btn" class="btn btn-warning btn-sm" onclick="controlModule('restart')" disabled>
-      <i class="bi bi-arrow-repeat me-1"></i>Restart
-    </button>
+    <div class="btn-group">
+      <button id="restart-btn" class="btn btn-warning btn-sm" onclick="controlModule('restart')" disabled>
+        <i class="bi bi-arrow-repeat me-1"></i>Restart
+      </button>
+      <button id="restart-menu-btn" type="button" class="btn btn-warning btn-sm dropdown-toggle dropdown-toggle-split d-none"
+              data-bs-toggle="dropdown" aria-expanded="false" disabled>
+        <span class="visually-hidden">More ways to restart</span>
+      </button>
+      <ul class="dropdown-menu">
+        <li><button class="dropdown-item" onclick="controlModule('restart', true)">Restart with warm-up</button></li>
+      </ul>
+    </div>
     <button id="stop-btn" class="btn btn-danger btn-sm" onclick="controlModule('stop')" disabled>
       <i class="bi bi-stop-fill me-1"></i>Stop
     </button>
@@ -80,6 +89,7 @@
   <!-- Overview Tab -->
   <div class="tab-pane fade show active" id="tab-overview">
     <div id="action-output" class="alert d-none mb-3" role="alert"></div>
+    <div id="restart-error" class="alert alert-danger d-none mb-3" role="alert" style="white-space: pre-wrap"></div>
     <table class="table table-sm table-bordered w-auto">
       <tbody>
         <tr><th class="text-muted fw-normal pe-4">Config</th><td class="font-monospace small">{{ config_dir }}/{{ module_name }}.yaml</td></tr>
@@ -301,6 +311,7 @@ function statusText(data) {
   // systemd mode: auto_restart while systemd waits to start a failed module again, restarts since boot, a
   // module still running in PID-file mode, and why pyobsd's status is unknown
   if (data.restarting || data.auto_restart) text += ' (restarting)';
+  if (data.restart_error) text += ' (restart failed)';
   if (data.restarts > 0) text += ` (${data.restarts} restarts)`;
   if (data.mode === 'pid') text += ' (pid mode)';
   if (data.error) text += ` (${data.error})`;
@@ -321,7 +332,20 @@ async function updateStatus() {
   // systemd mode: pyobsd refuses a module still running in PID-file mode, it has to be stopped that way
   const pidMode = data.mode === 'pid';
   document.getElementById('start-btn').disabled = running || stopping || starting || unknown || data.restarting;
-  document.getElementById('restart-btn').disabled = !running || data.restarting || pidMode;
+  const restartBtn = document.getElementById('restart-btn');
+  restartBtn.disabled = !running || data.restarting || pidMode;
+  // warming up first is only a choice for a module that restarts itself, the others are stopped and started
+  const canRestartItself = Boolean(data.control && data.control.ok);
+  const menuBtn = document.getElementById('restart-menu-btn');
+  menuBtn.classList.toggle('d-none', !canRestartItself);
+  menuBtn.disabled = restartBtn.disabled;
+  restartBtn.classList.toggle('rounded-1', !canRestartItself);
+  const errorBox = document.getElementById('restart-error');
+  errorBox.classList.toggle('d-none', !data.restart_error);
+  errorBox.textContent = data.restart_error ? `Restart failed: ${data.restart_error}` : '';
+  const output = document.getElementById('action-output');
+  // the "Restarting …" message is wrong once the restart has failed
+  if (data.restart_error && output.dataset.action === 'restart') output.classList.add('d-none');
   // a starting module or one waiting for an automatic restart can be stopped, too
   document.getElementById('stop-btn').disabled = !(running || starting || data.auto_restart) || pidMode;
   document.getElementById('kill-btn').classList.toggle('d-none', !(stopping || starting) || pidMode);
@@ -584,19 +608,25 @@ async function toggleActive(action) {
 }
 
 // ── Start / Stop ──────────────────────────────────────────────────────────────
-async function controlModule(action) {
+async function controlModule(action, warmup = false) {
+  if (warmup && !confirm(`Restart ${MODULE} with warm-up?\n\nCooled cameras warm up before the restart, which can take a long time. Other modules restart as usual.`)) return;
   if (action === 'kill' && !confirm(`Kill ${MODULE} right away? This cuts its shutdown short, e.g. a camera stays cold.`)) return;
   const btn = document.getElementById(`${action}-btn`);
   btn.disabled = true;
   const out = document.getElementById('action-output');
+  out.dataset.action = action;
+  document.getElementById('restart-error').classList.add('d-none');
   out.className = 'alert alert-secondary mb-3';
   out.textContent = `${{start: 'Starting', stop: 'Stopping', restart: 'Restarting', kill: 'Killing'}[action] ?? action}…`;
   out.classList.remove('d-none');
 
   try {
+    const headers = {'X-CSRFToken': getCsrfToken()};
+    if (warmup) headers['Content-Type'] = 'application/json';
     const resp = await fetch(`/api/modules/${MODULE}/${action}/`, {
       method: 'POST',
-      headers: {'X-CSRFToken': getCsrfToken()},
+      headers,
+      body: warmup ? JSON.stringify({warmup: true}) : undefined,
     });
     const data = await resp.json();
     out.className = `alert mb-3 alert-${data.success ? 'success' : 'danger'}`;
