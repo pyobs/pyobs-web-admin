@@ -464,10 +464,12 @@ def _installed_pyobs_versions() -> dict[str, str]:
     return {p["name"]: p["version"] for p in services.list_pyobs_packages_cached()}
 
 
-def _versions_and_outdated(name: str, status: str, installed: dict[str, str]) -> tuple[dict[str, str] | None, list[str] | None]:
+def _versions_and_outdated(
+    name: str, status: str, installed: dict[str, str], control_status: dict | None
+) -> tuple[dict[str, str] | None, list[str] | None]:
     if status != "running":
         return None, None
-    versions = services.get_module_versions(name)
+    versions = services.get_module_versions(name, control_status)
     if versions is None:
         return None, None
     return versions, services.stale_packages(versions, installed)
@@ -482,12 +484,16 @@ def api_all_statuses(request):
     # Fetched once per request, not per module -- get_module_versions is PID-cached and the
     # `pip list` behind `installed` is TTL-cached (list_pyobs_packages_cached).
     installed = _installed_pyobs_versions()
+    statuses = {m: services.get_module_status(m) for m in modules}
+    # all at once, see get_control_statuses
+    controls = services.get_control_statuses([m for m in modules if statuses[m] in _ALIVE])
     result = []
     for m in modules:
-        status = services.get_module_status(m)
-        stats = services.get_module_stats(m) if status in _ALIVE else None
-        versions, outdated = _versions_and_outdated(m, status, installed)
-        config_stale = services.config_stale(m) if status == "running" else None
+        status = statuses[m]
+        control = controls.get(m)
+        stats = services.get_module_stats(m, control) if status in _ALIVE else None
+        versions, outdated = _versions_and_outdated(m, status, installed, control)
+        config_stale = services.config_stale(m, control) if status == "running" else None
         result.append({
             "name": m, "status": status, "stats": stats, "comm_user": services.get_comm_user(m),
             "versions": versions, "outdated": outdated, "config_stale": config_stale, **_stop_info(m, status),
@@ -502,10 +508,11 @@ def api_status(request, name: str):
         return _proxy(host, "GET", f"/api/modules/{name}/status/")
     _get_module_or_404(name)
     status = services.get_module_status(name)
-    stats = services.get_module_stats(name) if status in _ALIVE else None
+    control = services.get_control_status(name) if status in _ALIVE else None
+    stats = services.get_module_stats(name, control) if status in _ALIVE else None
     installed = _installed_pyobs_versions()
-    versions, outdated = _versions_and_outdated(name, status, installed)
-    config_stale = services.config_stale(name) if status == "running" else None
+    versions, outdated = _versions_and_outdated(name, status, installed, control)
+    config_stale = services.config_stale(name, control) if status == "running" else None
     return JsonResponse({
         "status": status, "stats": stats, "versions": versions, "outdated": outdated,
         "installed": installed, "config_stale": config_stale, **_stop_info(name, status),

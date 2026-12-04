@@ -113,6 +113,14 @@ def get_module_info(name: str) -> dict[str, Any]:
     return info
 
 
+def get_control_status(name: str) -> dict[str, Any] | None:
+    """What the module says on its control socket, which pyobsd (pyobs-core >= 2.37) already asked it."""
+    try:
+        return entry(name).get("control")
+    except PyobsdError:
+        return None
+
+
 def get_stop_deadline(name: str) -> float | None:
     try:
         return entry(name).get("stop_deadline")
