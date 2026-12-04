@@ -110,6 +110,9 @@
           </td>
         </tr>
         {% endif %}
+        <tr id="stat-stacks-row" class="d-none"><th class="text-muted fw-normal pe-4">Stacks</th>
+          <td><button type="button" class="btn btn-outline-secondary btn-sm" onclick="showStacks()"
+                      title="Where every thread and task of the module is, e.g. if it hangs">Show stacks</button></td></tr>
         <tr><th class="text-muted fw-normal pe-4">Log messages</th>
           <td>
             <div class="d-flex gap-3 flex-wrap">
@@ -127,6 +130,26 @@
 
   <!-- Logs Tab -->
   <div class="tab-pane fade" id="tab-logs">
+  <form id="module-level-form" class="d-flex gap-2 mb-3 flex-wrap align-items-center d-none" onsubmit="setModuleLogLevel(event)">
+    <span class="text-muted small" title="What the running module logs, not what is shown below">Module log level</span>
+    <select id="module-level" class="form-select form-select-sm w-auto" aria-label="Log level">
+      <option value="debug">DEBUG</option>
+      <option value="info">INFO</option>
+      <option value="warning">WARNING</option>
+      <option value="error">ERROR</option>
+      <option value="critical">CRITICAL</option>
+    </select>
+    <input type="text" id="module-level-logger" class="form-control form-control-sm" style="max-width:240px"
+           placeholder="Logger (default: all)" aria-label="Logger">
+    <div class="input-group input-group-sm w-auto">
+      <span class="input-group-text">for</span>
+      <input type="number" id="module-level-minutes" class="form-control" style="max-width:90px" value="30" min="1" max="1440"
+             required aria-label="Minutes">
+      <span class="input-group-text">min</span>
+    </div>
+    <button type="submit" id="module-level-btn" class="btn btn-outline-secondary btn-sm">Set</button>
+    <span id="module-level-result" class="small" style="white-space: pre-wrap"></span>
+  </form>
   <div id="log-container">
     <div class="d-flex gap-2 mb-3 flex-wrap align-items-center">
       <input type="text" id="log-filter" class="form-control" style="max-width:220px" placeholder="Filter text…">
@@ -283,6 +306,22 @@ Loading…</pre>
 </div>
 {% endif %}
 
+<div class="modal fade" id="stacks-modal" tabindex="-1">
+  <div class="modal-dialog modal-xl modal-dialog-scrollable">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title">Stacks of {{ module_name }}</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body"><pre id="stacks-output" class="small mb-0" style="white-space: pre-wrap; word-break: break-all"></pre></div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline-secondary" onclick="showStacks()">Refresh</button>
+        <button type="button" id="stacks-copy-btn" class="btn btn-primary" onclick="copyStacks()" disabled>Copy</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 {{ other_modules|json_script:"acl-tab-other-modules-data" }}
 {% endblock %}
 
@@ -357,6 +396,10 @@ async function updateStatus() {
   // a starting module or one waiting for an automatic restart can be stopped, too
   document.getElementById('stop-btn').disabled = !(running || starting || data.auto_restart) || pidMode;
   document.getElementById('kill-btn').classList.toggle('d-none', !(stopping || starting) || pidMode);
+  // for a running process with a control socket, also one that doesn't answer or hangs while stopping
+  const hasSocket = Boolean(data.control);
+  document.getElementById('stat-stacks-row').classList.toggle('d-none', !hasSocket);
+  document.getElementById('module-level-form').classList.toggle('d-none', !hasSocket);
   const memRow = document.getElementById('stat-memory-row');
   const cpuRow = document.getElementById('stat-cpu-row');
   const pidRow = document.getElementById('stat-pid-row');
@@ -646,6 +689,60 @@ async function controlModule(action, warmup = false) {
 
   btn.disabled = false;
   await updateStatus();
+}
+
+// ── Log level and stacks ──────────────────────────────────────────────────────
+// the module's answer, or why there is none, e.g. from a hub's host with an older web-admin
+async function diagnosticsRequest(path, options) {
+  try {
+    const data = await (await fetch(`/api/modules/${MODULE}/${path}/`, options)).json();
+    return {success: Boolean(data.success), output: data.output || data.error || ''};
+  } catch (e) {
+    return {success: false, output: `Request failed: ${e}`};
+  }
+}
+
+async function setModuleLogLevel(event) {
+  event.preventDefault();
+  const button = document.getElementById('module-level-btn');
+  const result = document.getElementById('module-level-result');
+  button.disabled = true;
+  result.textContent = '';
+  const data = await diagnosticsRequest('log-level', {
+    method: 'POST',
+    headers: {'X-CSRFToken': getCsrfToken(), 'Content-Type': 'application/json'},
+    body: JSON.stringify({
+      level: document.getElementById('module-level').value,
+      logger: document.getElementById('module-level-logger').value.trim(),
+      minutes: Number(document.getElementById('module-level-minutes').value),
+    }),
+  });
+  result.className = `small ${data.success ? 'text-success' : 'text-danger'}`;
+  result.textContent = data.output || (data.success ? 'Done.' : 'Command failed.');
+  button.disabled = false;
+}
+
+async function showStacks() {
+  const output = document.getElementById('stacks-output');
+  const copy = document.getElementById('stacks-copy-btn');
+  bootstrap.Modal.getOrCreateInstance(document.getElementById('stacks-modal')).show();
+  output.textContent = 'Loading…';
+  copy.disabled = true;
+  copy.textContent = 'Copy';
+  const data = await diagnosticsRequest('stacks');
+  output.textContent = data.output || 'No output.';
+  copy.disabled = !data.success;
+}
+
+function copyStacks() {
+  // by selecting it: navigator.clipboard only exists over https
+  const range = document.createRange();
+  range.selectNodeContents(document.getElementById('stacks-output'));
+  const selection = window.getSelection();
+  selection.removeAllRanges();
+  selection.addRange(range);
+  const copied = document.execCommand('copy');
+  document.getElementById('stacks-copy-btn').textContent = copied ? 'Copied' : 'Selected, press Ctrl+C';
 }
 
 // ── Logs ──────────────────────────────────────────────────────────────────────
