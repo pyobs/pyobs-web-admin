@@ -6,7 +6,7 @@ Entry points for working in this repo.
 
 `pyobs-web-admin` is a web-based administration interface for `pyobs`: start, stop, and restart
 modules, tail and filter their logs, and view/edit their configuration files, all from a browser.
-No database — sessions are signed cookies (see `docs/source/architecture.rst`).
+SQLite only holds sessions and user accounts, no app state (see `docs/source/architecture.rst`).
 
 ## Design history and planning
 
@@ -21,5 +21,5 @@ Keycloak-based shared authorization).
 
 - Lint: `ruff` (config in `pyproject.toml`)
 - Type checking: `pyrefly` (`project-includes = ["modules", "pyobs_web_admin"]`)
-- Tests: `uv run python manage.py test modules` (plain `unittest.TestCase`, not Django's —
-  this app has no database to wrap in transactions)
+- Tests: `uv run python manage.py test modules` (plain `unittest.TestCase` mostly, Django's where
+  sessions or users are needed)

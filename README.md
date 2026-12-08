@@ -34,7 +34,7 @@ filter their logs, and view and edit their configuration files — all from a br
 - **ejabberd / XMPP user management** (optional, builds on the above) — register, reset password, ban/unban, unregister, and kick XMPP accounts, either from a module's own Overview tab or from a fleet-wide **Users** page (`/xmpp-users/`) listing every registered account across every host, cross-referenced against which module(s) use it and which one is actually running. Safe by design for an identity shared across more than one module's `comm.user` — a password reset writes back to every module sharing it, and destructive actions name which other modules are affected before you confirm (see [ejabberd user management](#ejabberd-user-management))
 - **Responsive** — works on mobile with a slide-in sidebar
 - **No pyobs-core dependency** — communicates with `pyobs` directly via subprocess; no Python imports from pyobs-core
-- **Keycloak login** (optional) — SSO on top of the default shared admin/password login, with per-person access granted/revoked via Keycloak group membership (see [Keycloak login](#keycloak-login))
+- **Keycloak login** (optional) — SSO instead of the default shared admin/password login, with per-person access granted/revoked via Keycloak group membership (see [Keycloak login](#keycloak-login))
 
 ## Technology
 
@@ -44,7 +44,7 @@ filter their logs, and view and edit their configuration files — all from a br
 | WSGI server | Gunicorn |
 | Frontend | Bootstrap 5 (CDN), CodeMirror 5 (CDN), vanilla JS |
 | Package manager | uv |
-| Auth | Shared admin/password login plus optional Keycloak SSO; both share one SQLite db (sessions table for both, `User` table for Keycloak-linked accounts only) |
+| Auth | Shared admin/password login, or Keycloak SSO; both share one SQLite db (sessions table for both, `User` table for Keycloak-linked accounts only) |
 | Hub auth | Pre-shared token in `X-Hub-Token` header; CSRF bypassed for hub requests |
 
 ---
@@ -233,11 +233,11 @@ EJABBERDCTL = "ejabberdctl"                     # required for user management w
 
 ## Keycloak login
 
-The shared admin/password login above is the default and always available — Keycloak is an
-additive option on top of it, not a replacement, so it stays working as a break-glass fallback
-if Keycloak itself is unreachable. Unlike the shared account, a Keycloak-linked person's access
-is granted or revoked individually via Keycloak group membership, without touching anyone else's
-access or handing out the shared password.
+The shared admin/password login above is the default. Once Keycloak is configured it **replaces**
+that login: passwords are refused at `/login/` and at `/admin/login/`, and a person's access is
+granted or revoked individually via Keycloak group membership. For getting in while Keycloak is
+unreachable, see [Emergency access](#emergency-access). To keep the password login next to
+Keycloak, set `ADMIN_PASSWORD_LOGIN = True` in `local_settings.py`.
 
 ### Enabling it
 
@@ -273,17 +273,45 @@ behavior above.
 
 This is now done in the Keycloak admin console, not this app's Django admin: add or remove the
 person from the `/pyobs-web-admin` group (or whatever `REQUIRED_GROUPS` is set to). The change
-takes effect at their next login. Django's `/admin/` site is still mounted (the shared
-admin/password account and any other Django superuser can still get in there for other reasons),
+takes effect at their next login. Django's `/admin/` site is still mounted (an emergency link
+and any Django superuser logged in through Keycloak can get in there),
 with the `ENFORCE_LOCAL_ACTIVE` setting above (recommended, and the example config's default),
 toggling a Keycloak-linked account's **Active** flag there still works too, as an additional,
 Keycloak-independent kill switch on top of the group gate. Leave `ENFORCE_LOCAL_ACTIVE` unset if
 you'd rather Keycloak group membership be the only thing that matters.
 
-The shared admin/password account works at `/admin/` directly (no prior visit to `/login/`
-needed first) because `manage.py migrate` syncs a matching superuser `User` automatically — see
+Where password login is on, the shared account also works at `/admin/` directly, because
+`manage.py migrate` syncs a matching superuser `User` — see
 `pyobs_web_admin.authentication.admin_sync`, and [Configuration](#configuration) for the
 `ADMIN_USERNAME`/`ADMIN_PASSWORD_HASH` settings that drive it.
+
+### Emergency access
+
+If Keycloak is down, create a one-time login link on the server, as the user web-admin runs as:
+
+```bash
+uv run python manage.py emergency_login
+```
+
+Open the printed link and press "Sign in". It works once, within 10 minutes, and logs in as
+`ADMIN_USERNAME` for one hour. The address comes from `CSRF_TRUSTED_ORIGINS`, or give it with
+`--url https://your.domain.com`. In Docker, run the command with `docker exec`.
+
+The token is part of the URL, so it shows up in the access logs of nginx and gunicorn. Whoever can
+read those logs could use a link before you do.
+
+## Audit log
+
+Every change made through the API (start, stop, restart, kill, config, packages, git, XMPP users
+and so on) is appended as one JSON line to `pyobs-web-admin-audit.log` in `PYOBS_LOG_DIR`
+(`AUDIT_LOG_FILE` to put it elsewhere): time, action, target, host, result, who it was, how they
+logged in and from where. Request contents are not logged. A hub tells its remote hosts who the
+user was, which they record as `on_behalf_of`. Changes made in Django's `/admin/` are in Django's
+own history, not here. Rotate the file with logrotate if you need to.
+
+```bash
+jq -r '[.time, .actor, .action, .target, .host, .success] | @tsv' pyobs-web-admin-audit.log
+```
 
 ---
 

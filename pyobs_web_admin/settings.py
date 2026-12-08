@@ -35,6 +35,7 @@ MIDDLEWARE = [
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
     "modules.middleware.LoginRequiredMiddleware",
+    "modules.audit.AuditMiddleware",
 ]
 
 ROOT_URLCONF = "pyobs_web_admin.urls"
@@ -87,10 +88,21 @@ USE_TZ = True
 STATIC_URL = "/static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"
 
+# Password logins (/login/ and /admin/login/). None: on only where Keycloak (below) is not
+# configured. True or False to decide it here. With it off, `manage.py emergency_login` prints a
+# one-time login link for when Keycloak is down.
+ADMIN_PASSWORD_LOGIN = None
+AUTHENTICATION_BACKENDS = ["pyobs_web_admin.authentication.backends.PasswordBackend"]
+PYOBS_AUTH_LOGIN_BACKEND = "pyobs_web_admin.authentication.backends.PasswordBackend"
+# Where those links are kept until used. None: "emergency_login" next to the database.
+EMERGENCY_LOGIN_DIR = None
+# Who changed what, one JSON line per action. None: pyobs-web-admin-audit.log in PYOBS_LOG_DIR.
+AUDIT_LOG_FILE = None
+
 # Single-user credentials — set ADMIN_PASSWORD_HASH in local_settings.py:
 #   uv run python -c "from django.contrib.auth.hashers import make_password; print(make_password('yourpassword'))"
-# Break-glass fallback once Keycloak (below) is configured — kept working rather than removed,
-# since it's the only way in if Keycloak itself is unreachable.
+# The password is not used once Keycloak (below) is configured, see ADMIN_PASSWORD_LOGIN. The
+# username still names the account that an emergency link logs into.
 ADMIN_USERNAME = "admin"
 ADMIN_PASSWORD_HASH = ""
 

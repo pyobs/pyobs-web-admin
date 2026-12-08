@@ -19,9 +19,7 @@ Django core
     # SESSION_COOKIE_SECURE = True
     # CSRF_COOKIE_SECURE = True
 
-Sessions are signed cookies (``SESSION_ENGINE =
-"django.contrib.sessions.backends.signed_cookies"``) -- there is no database anywhere in
-this app, by design (see :doc:`architecture`).
+Sessions are stored in the SQLite database (``db.sqlite3``), created by ``manage.py migrate``.
 
 Authentication
 **************
@@ -31,10 +29,17 @@ Authentication
     ADMIN_USERNAME = "admin"
     ADMIN_PASSWORD_HASH = "pbkdf2_sha256$..."   # see generation command in Installation
 
-There is exactly one admin identity, no per-user accounts or roles. Anyone who can log in
-can do anything the UI exposes, including destructive actions -- see the confirmation-UX
-notes in :doc:`ejabberd/user_management` for how the app compensates for having no access
-tiers of its own.
+Without Keycloak there is exactly one admin identity. With Keycloak configured (``PYOBS_AUTH``),
+people log in with their own account and password logins are refused; ``ADMIN_PASSWORD_LOGIN =
+True`` keeps them. There are no roles either way: anyone who can log in can do anything the UI
+exposes, including destructive actions -- see the confirmation-UX notes in
+:doc:`ejabberd/user_management` for how the app compensates for having no access tiers of its own.
+
+While Keycloak is down, ``manage.py emergency_login``, run on the server as the user web-admin
+runs as, prints a login link that works once.
+
+``AUDIT_LOG_FILE`` (default: ``pyobs-web-admin-audit.log`` in ``PYOBS_LOG_DIR``) records every
+change made through the API, one JSON line each.
 
 pyobs paths
 ***********
