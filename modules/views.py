@@ -1,7 +1,7 @@
 import json
 import re
 import secrets
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 import requests
@@ -12,15 +12,19 @@ from django.contrib.auth.models import User
 from django.http import Http404, JsonResponse
 from django.shortcuts import redirect, render
 from django.urls import reverse
-from django.views.decorators.http import require_GET, require_POST
+from django.utils import timezone
+from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
-from modules import ejabberd, proxy, services
+from modules import audit, ejabberd, proxy, services
+from pyobs_web_admin.authentication import emergency
+from pyobs_web_admin.authentication.backends import BACKEND, password_login_enabled
 
 # ── Auth ──────────────────────────────────────────────────────────────────────
 
 def login_view(request):
     error = False
-    if request.method == "POST":
+    password_login = password_login_enabled()
+    if request.method == "POST" and password_login:
         username = request.POST.get("username", "")
         password = request.POST.get("password", "")
         if (username == settings.ADMIN_USERNAME
@@ -43,13 +47,42 @@ def login_view(request):
                     "password": settings.ADMIN_PASSWORD_HASH,
                 },
             )
-            auth_login(request, admin_user, backend="django.contrib.auth.backends.ModelBackend")
+            auth_login(request, admin_user, backend=BACKEND)
             return redirect(request.POST.get("next") or "/")
         error = True
     return render(request, "registration/login.html", {
         "error": error,
         "next": request.GET.get("next", "/"),
+        "password_login": password_login,
     })
+
+
+@require_http_methods(["GET", "POST"])
+def emergency_login_view(request, token: str):
+    """The link printed by `manage.py emergency_login`. Only the POST uses it up, so a link
+    preview or a scanner fetching the URL doesn't."""
+    if request.method == "GET":
+        return render(request, "registration/emergency_login.html")
+    if not settings.ADMIN_USERNAME or not emergency.consume_token(token):
+        return render(request, "registration/emergency_login.html", {"invalid": True}, status=403)
+
+    admin_user, created = User.objects.update_or_create(
+        username=settings.ADMIN_USERNAME,
+        defaults={"is_active": True, "is_staff": True, "is_superuser": True},
+    )
+    if created:
+        admin_user.set_unusable_password()
+        admin_user.save(update_fields=["password"])
+    # nothing of an earlier session may carry over, e.g. a Keycloak refresh token
+    request.session.flush()
+    auth_login(request, admin_user, backend=BACKEND)
+    request.session["authenticated"] = True
+    request.session["emergency"] = True
+    request.session["username"] = admin_user.username
+    # a point in time, not "after this long without a request"
+    request.session.set_expiry(timezone.now() + timedelta(seconds=emergency.SESSION_LIFETIME_SECONDS))
+    audit.write(request, "emergency_login")
+    return redirect("/")
 
 
 def logout_view(request):

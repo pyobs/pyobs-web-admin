@@ -9,6 +9,20 @@ Entries for releases before this file existed were generated from commit subject
 
 ## [Unreleased]
 
+### Added
+
+- `manage.py emergency_login` prints a one-time login link, for getting in while Keycloak is down.
+- Audit log: every change made through the API is recorded in `pyobs-web-admin-audit.log`, with who did it. A hub
+  passes the user on to its remote hosts.
+
+### Changed
+
+- **Where Keycloak is configured, the shared password login is off**, at `/login/` and at `/admin/login/`. Use
+  `emergency_login` when Keycloak is down, or set `ADMIN_PASSWORD_LOGIN = True` to keep the password. Without
+  Keycloak nothing changes.
+- Everyone has to log in once more after the update.
+- Needs pyobs-auth 2.2.0.
+
 ## [2.7.0] - 2026-12-04
 
 ### Added

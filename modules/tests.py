@@ -32,6 +32,18 @@ from modules.pyobs_config import include_parts, pre_process_yaml, reload_anchors
 from modules.views import _tag_host
 from pyobs_web_admin.authentication.admin_sync import sync_admin_user
 
+# Tests that post to the API must not append to a real audit log.
+_audit_settings = override_settings(AUDIT_LOG_FILE=os.devnull)
+
+
+def setUpModule():
+    _audit_settings.enable()
+
+
+def tearDownModule():
+    _audit_settings.disable()
+
+
 # ── include_parts ─────────────────────────────────────────────────────────────
 
 class IncludePartsTests(unittest.TestCase):
@@ -5312,7 +5324,8 @@ class SetHostNextRedirectTests(unittest.TestCase):
 _TEST_ADMIN_USERNAME = "test-sync-admin"
 
 
-@override_settings(ADMIN_USERNAME=_TEST_ADMIN_USERNAME, ADMIN_PASSWORD_HASH=make_password("admin"))
+@override_settings(ADMIN_USERNAME=_TEST_ADMIN_USERNAME, ADMIN_PASSWORD_HASH=make_password("admin"),
+                   ADMIN_PASSWORD_LOGIN=True)
 class LoginViewSyncsDjangoUserTests(DjangoTestCase):
     """The shared admin/password login (session["authenticated"]) also logs in a real
     django.contrib.auth User, so the same credential works for /admin/ too - see login_view's
