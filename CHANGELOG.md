@@ -9,6 +9,8 @@ Entries for releases before this file existed were generated from commit subject
 
 ## [Unreleased]
 
+## [2.8.0] - 2026-12-08
+
 ### Added
 
 - `manage.py emergency_login` prints a one-time login link, for getting in while Keycloak is down.
