@@ -18,7 +18,7 @@ Technology
    * - Package manager
      - uv
    * - Auth
-     - Single-user, password hash in ``local_settings.py``, cookie sessions (no database)
+     - Keycloak, or a single user with the password hash in ``local_settings.py``; sessions in SQLite
    * - Hub auth
      - Pre-shared token in ``X-Hub-Token`` header; CSRF bypassed for hub requests
 
@@ -31,9 +31,8 @@ Design principles
   resolution -- see :doc:`features/acl`), the narrow piece of logic is vendored with a note
   on which upstream version it was synced against, rather than taking the dependency.
   The same holds for the protocol of a module's control socket (``modules/control.py``), one line of JSON each way.
-* **No database.** Sessions are signed cookies
-  (``SESSION_ENGINE = "django.contrib.sessions.backends.signed_cookies"``); all persistent
-  state is either a pyobs module's own YAML config or the filesystem (PID files, log
+* **No database for app state.** SQLite only holds sessions and user accounts; all other
+  persistent state is either a pyobs module's own YAML config or the filesystem (PID files, log
   files). A feature that needs its own persisted, app-local state has to make its own
   storage decision explicitly rather than reaching for a database that doesn't exist here.
 * **No silent fallback across backends or transports.** Where a feature has two ways to do

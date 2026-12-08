@@ -39,15 +39,14 @@ PYOBS_MANAGED_PACKAGES = ["pyobs-core[full]"]
 # Generate the password hash with:
 #   DJANGO_SETTINGS_MODULE=pyobs_web_admin.settings uv run python -c \
 #     "from django.contrib.auth.hashers import make_password; print(make_password('yourpassword'))"
-# Break-glass fallback once Keycloak (below) is configured -- kept working rather than removed,
-# since it's the only way in if Keycloak itself is unreachable. This same credential also works
-# for /admin/ (see modules.views.login_view).
+# Not used for logging in once Keycloak (below) is configured, unless ADMIN_PASSWORD_LOGIN = True.
+# For getting in while Keycloak is down: manage.py emergency_login.
 ADMIN_USERNAME = "admin"
 ADMIN_PASSWORD_HASH = ""
 
-# Keycloak login (optional addon on top of the shared admin/password login above, not a
-# replacement -- leave SERVER_URL unset to disable it entirely; the login page won't show the
-# button either). Unlike the shared admin account, a Keycloak-linked person's access is granted
+# Keycloak login (optional, replaces the password login above -- leave SERVER_URL unset to disable
+# it entirely; the login page then shows no Keycloak
+# button). Unlike the shared admin account, a Keycloak-linked person's access is granted
 # or revoked via Keycloak group membership (REQUIRED_GROUPS below), not local activation -- new
 # accounts mint active by default. Run `manage.py migrate` once before first use (creates
 # db.sqlite3, holding the User table and, since sessions are now DB-backed, every session too --
