@@ -9,6 +9,7 @@ DEBUG = True
 ALLOWED_HOSTS = ["*"]
 
 INSTALLED_APPS = [
+    "corsheaders",
     "django.contrib.staticfiles",
     "django.contrib.contenttypes",
     "django.contrib.auth",
@@ -21,6 +22,8 @@ INSTALLED_APPS = [
 ]
 
 MIDDLEWARE = [
+    # first, so a preflight is answered before any login redirect and 401/403 answers carry the headers
+    "corsheaders.middleware.CorsMiddleware",
     "django.middleware.security.SecurityMiddleware",
     "whitenoise.middleware.WhiteNoiseMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
@@ -31,10 +34,14 @@ MIDDLEWARE = [
     "pyobs_auth.middleware.KeycloakSessionRefreshMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.common.CommonMiddleware",
+    # Keycloak access tokens (the app): before CSRF and the login gate, which it replaces for a token
+    "modules.middleware.BearerAuthMiddleware",
     "modules.middleware.HubTokenMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
     "modules.middleware.LoginRequiredMiddleware",
+    # after the login gate, so unknown host names are not revealed to anyone not logged in
+    "modules.middleware.HostParamMiddleware",
     "modules.audit.AuditMiddleware",
 ]
 
@@ -137,6 +144,13 @@ PYOBS_AUTH = {
     # the gate.
     "ENFORCE_LOCAL_ACTIVE": True,
 }
+
+# Web pages that may call /api/ from another origin with a Keycloak token (the central pyobs web
+# client), e.g. ["https://app.example.org"]. Never with cookies: a foreign page cannot act as a
+# logged-in user. The token's audience is CLIENT_ID above, or PYOBS_AUTH["AUDIENCE"] if set.
+CORS_ALLOWED_ORIGINS: list[str] = []
+CORS_URLS_REGEX = r"^/api/"
+CORS_ALLOW_CREDENTIALS = False
 
 # Hub: list of remote hosts this instance can control
 # Each entry: {"name": "obs1", "url": "http://obs1:8765", "token": "shared-secret"}

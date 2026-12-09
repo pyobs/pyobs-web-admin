@@ -9,6 +9,18 @@ Entries for releases before this file existed were generated from commit subject
 
 ## [Unreleased]
 
+## [2.9.0] - 2026-12-09
+
+### Added
+
+- The pyobs app can sign in with a Keycloak token (`Authorization: Bearer`) and use a small part of the API: module
+  status, start, stop, restart and logs. Everything else is refused for tokens. See "Access from the pyobs app" in the
+  README.
+- `?host=<name>` selects the host for one API request.
+- `GET /api/app/` (public) tells the app which API version and login this instance has, `GET /api/app/me/` who is
+  asking and which hosts exist.
+- `CORS_ALLOWED_ORIGINS` lets the web app call `/api/` from its own origin (tokens only, no cookies).
+
 ## [2.8.0] - 2026-12-08
 
 ### Added
