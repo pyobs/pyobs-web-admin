@@ -50,7 +50,7 @@ async function createModule() {
       errEl.classList.remove('d-none');
       return;
     }
-    window.location.href = `/modules/${encodeURIComponent(data.name)}/#tab-config`;
+    window.location.href = `${BASE_URL}modules/${encodeURIComponent(data.name)}/#tab-config`;
   } catch (e) {
     errEl.textContent = `Request failed: ${e}`;
     errEl.classList.remove('d-none');

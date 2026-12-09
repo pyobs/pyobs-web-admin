@@ -9,6 +9,9 @@ SECRET_KEY = ""
 DEBUG = False
 ALLOWED_HOSTS = ["your-hostname-or-ip"]
 
+# Serve below a sub-path (https://host/admin/); the reverse proxy must strip the prefix.
+# URL_PREFIX = "admin"
+
 # Enable once HTTPS is in place
 # SESSION_COOKIE_SECURE = True
 # CSRF_COOKIE_SECURE = True

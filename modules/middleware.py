@@ -4,7 +4,7 @@ import logging
 from django.conf import settings
 from django.http import JsonResponse
 from django.shortcuts import redirect
-from django.urls import Resolver404, resolve
+from django.urls import Resolver404, resolve, reverse
 from pyobs_auth.bearer import BearerError, authenticate_bearer
 from pyobs_auth.settings import keycloak_configured
 
@@ -161,5 +161,5 @@ class LoginRequiredMiddleware:
                 or request.path_info.startswith("/admin/")
             )
             if not exempt:
-                return redirect(f"/login/?next={request.path_info}")
+                return redirect(f"{reverse('login')}?next={request.path}")
         return self.get_response(request)

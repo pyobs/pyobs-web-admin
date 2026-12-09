@@ -12,7 +12,7 @@ from django.contrib.auth.hashers import check_password
 from django.contrib.auth.models import User
 from django.http import Http404, JsonResponse
 from django.shortcuts import redirect, render
-from django.urls import reverse
+from django.urls import get_script_prefix, reverse
 from django.utils import timezone
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
 from pyobs_auth.settings import keycloak_configured
@@ -50,11 +50,11 @@ def login_view(request):
                 },
             )
             auth_login(request, admin_user, backend=BACKEND)
-            return redirect(request.POST.get("next") or "/")
+            return redirect(request.POST.get("next") or reverse("dashboard"))
         error = True
     return render(request, "registration/login.html", {
         "error": error,
-        "next": request.GET.get("next", "/"),
+        "next": request.GET.get("next", reverse("dashboard")),
         "password_login": password_login,
     })
 
@@ -84,13 +84,13 @@ def emergency_login_view(request, token: str):
     # a point in time, not "after this long without a request"
     request.session.set_expiry(timezone.now() + timedelta(seconds=emergency.SESSION_LIFETIME_SECONDS))
     audit.write(request, "emergency_login")
-    return redirect("/")
+    return redirect("dashboard")
 
 
 def logout_view(request):
     if request.method == "POST":
         request.session.flush()
-    return redirect("/login/")
+    return redirect("login")
 
 
 # ── Hub host selection ────────────────────────────────────────────────────────
@@ -103,7 +103,7 @@ def set_host(request, name: str):
     active = request.session.get("active_host", "localhost")
     if next_url and next_url.startswith("/") and _module_page_exists_for_host(next_url, active):
         return redirect(next_url)
-    return redirect("/")
+    return redirect("dashboard")
 
 
 def _module_page_exists_for_host(next_url: str, host_name: str) -> bool:
@@ -111,7 +111,10 @@ def _module_page_exists_for_host(next_url: str, host_name: str) -> bool:
     module page and that module actually exists on the newly active host -- otherwise
     module_detail() 404s (see issue #46: switching host away from a module-specific page
     landed on a 404 instead of falling back to the dashboard)."""
-    match = re.match(r"^/modules/([^/]+)/$", next_url)
+    # next_url comes from the browser, so it carries any URL_PREFIX (FORCE_SCRIPT_NAME)
+    prefix = get_script_prefix().rstrip("/")
+    path = next_url[len(prefix):] if prefix and next_url.startswith(prefix + "/") else next_url
+    match = re.match(r"^/modules/([^/]+)/$", path)
     if not match:
         return True
     module_name = match.group(1)
