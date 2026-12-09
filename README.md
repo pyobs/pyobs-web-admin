@@ -269,6 +269,28 @@ login/IdP-selection page), and "Log in with local Keycloak account" keeps the lo
 reachable for anyone without that IdP's identity. Leave `IDP_HINT` unset for the single-button
 behavior above.
 
+### Access from the pyobs app (tokens)
+
+The pyobs app signs in with Keycloak itself and calls this API with `Authorization: Bearer <access
+token>`, instead of a session. The same group gate applies as for the browser login.
+
+- **Audience:** the token must be meant for this instance: its `aud` is `CLIENT_ID`, or
+  `PYOBS_AUTH["AUDIENCE"]` if that is set. In Keycloak, add an audience mapper (the instance's
+  client ID) to the app's client, so the app's tokens carry it.
+- **Allow-list:** only `GET /api/app/me/`, `GET /api/statuses/`, `GET /api/modules/<name>/status/`,
+  `POST /api/modules/<name>/{start,stop,restart}/` and `GET /api/modules/<name>/logs/`. Everything
+  else answers 403 `{"error": "Not available with a token"}`. A refused token is a 401 or 403 in
+  JSON, never a login redirect, and never falls back to a session. 503 if Keycloak cannot be
+  reached.
+- **Host:** `?host=<name>` (a name from `HUB_HOSTS`, or `localhost`) picks the host for one request.
+  Unknown names are a 400. Session requests may use it too.
+- **`GET /api/app/`** is public and tells a client what it is talking to:
+  `{"api_version": 1, "bearer": true, "features": ["modules", "logs"]}`. `api_version` changes
+  when a response the app reads changes incompatibly.
+- **CORS:** a page on another origin may call `/api/` only if its origin is in
+  `CORS_ALLOWED_ORIGINS` (`local_settings.py`, empty by default). Never with cookies.
+- Changes made with a token are in the audit log with `"auth": "keycloak-bearer"`.
+
 ### Granting or revoking a person's access
 
 This is now done in the Keycloak admin console, not this app's Django admin: add or remove the
