@@ -21,6 +21,19 @@ Django core
 
 Sessions are stored in the SQLite database (``db.sqlite3``), created by ``manage.py migrate``.
 
+Serving below a sub-path
+************************
+
+::
+
+    URL_PREFIX = "admin"         # https://host/admin/ instead of https://host/
+
+The reverse proxy must strip the prefix before forwarding (nginx: ``location /admin/ {
+proxy_pass http://localhost:8765/; }``, with the trailing slash). The app adds it to every URL it
+generates and to ``STATIC_URL``. Leave it empty (the default) when the app has its own
+(sub)domain. Add the prefixed URLs to the Keycloak client (``REDIRECT_URI``,
+``POST_LOGOUT_REDIRECT_URI``). Django's own admin then sits at ``/admin/admin/``.
+
 Authentication
 **************
 

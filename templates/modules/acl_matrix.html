@@ -346,7 +346,7 @@ async function submitAcl(acl) {
   const errBox = document.getElementById('acl-modal-error');
   errBox.classList.add('d-none');
   try {
-    const resp = await fetch(`/api/modules/${currentAclModule}/acl/`, {
+    const resp = await fetch(`${BASE_URL}api/modules/${currentAclModule}/acl/`, {
       method: 'POST',
       headers: {'Content-Type': 'application/json', 'X-CSRFToken': getCsrfToken()},
       body: JSON.stringify({acl, host: currentAclHost}),

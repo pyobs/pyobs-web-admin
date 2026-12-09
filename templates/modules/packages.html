@@ -245,7 +245,7 @@ async function updatePackage(name, btn) {
   const original = btn.innerHTML;
   btn.innerHTML = `<span class="spinner-border spinner-border-sm"></span> ${installing ? 'Installing' : 'Updating'}…`;
   try {
-    const resp = await fetch(`/api/packages/${encodeURIComponent(name)}/update/`, {
+    const resp = await fetch(`${BASE_URL}api/packages/${encodeURIComponent(name)}/update/`, {
       method: 'POST',
       headers: {'X-CSRFToken': getCsrfToken()},
     });
@@ -340,7 +340,7 @@ async function updateAllPackages() {
 
       let started;
       try {
-        const resp = await fetch(`/api/packages/${encodeURIComponent(name)}/update/`, {
+        const resp = await fetch(`${BASE_URL}api/packages/${encodeURIComponent(name)}/update/`, {
           method: 'POST',
           headers: {'X-CSRFToken': getCsrfToken()},
         });

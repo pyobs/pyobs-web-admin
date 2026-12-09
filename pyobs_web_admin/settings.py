@@ -270,7 +270,19 @@ EJABBERD_DOMAIN = ""
 EJABBERD_API_URL = "http://127.0.0.1:5281/api"
 EJABBERDCTL = "ejabberdctl"
 
+# Serve the app under a sub-path (e.g. URL_PREFIX = "admin" for https://host/admin/) instead of at
+# the root of its own (sub)domain. Set it in local_settings.py. The reverse proxy must strip the
+# prefix before forwarding; Django then prepends it to every generated URL ({% url %}, redirects)
+# and WhiteNoise strips it again for static files. Empty (default) keeps the app at the root, so
+# moving back to a subdomain only needs this setting cleared.
+URL_PREFIX = ""
+
 try:
     from pyobs_web_admin.local_settings import *  # noqa: F401,F403
 except ImportError:
     pass
+
+URL_PREFIX = URL_PREFIX.strip("/")
+if URL_PREFIX:
+    FORCE_SCRIPT_NAME = "/" + URL_PREFIX
+    STATIC_URL = f"/{URL_PREFIX}/static/"

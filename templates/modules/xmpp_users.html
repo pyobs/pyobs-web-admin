@@ -348,7 +348,7 @@ async function submitInlineConfirm(action, user, mod, box) {
       errEl.classList.remove('d-none');
       return;
     }
-    url = `/api/modules/${mod.name}/ejabberd/${action}/`;
+    url = `${BASE_URL}api/modules/${mod.name}/ejabberd/${action}/`;
     if (mod.host !== 'localhost') body.host = mod.host;
   } else if (action === 'kick') {
     // kick_session (not kick_user) needs the specific resource so the module side gets a
@@ -359,10 +359,10 @@ async function submitInlineConfirm(action, user, mod, box) {
       errEl.classList.remove('d-none');
       return;
     }
-    url = `/api/xmpp-users/${user}/kick/`;
+    url = `${BASE_URL}api/xmpp-users/${user}/kick/`;
     body.resource = resource;
   } else {
-    url = `/api/xmpp-users/${user}/${action}/`;
+    url = `${BASE_URL}api/xmpp-users/${user}/${action}/`;
   }
 
   const confirmBtn = box.querySelector('#xmpp-inline-confirm-btn');
@@ -417,7 +417,7 @@ async function submitManualRegister() {
   const btn = document.getElementById('xmpp-manual-register-btn');
   btn.disabled = true;
   try {
-    const resp = await fetch(`/api/xmpp-users/${encodeURIComponent(user)}/register/`, {
+    const resp = await fetch(`${BASE_URL}api/xmpp-users/${encodeURIComponent(user)}/register/`, {
       method: 'POST',
       headers: {'X-CSRFToken': getCsrfToken(), 'Content-Type': 'application/json'},
       body: JSON.stringify({password}),
