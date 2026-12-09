@@ -63,7 +63,7 @@ class AppInfoTests(_Base):
     def test_public(self):
         response = self.client.get("/api/app/")
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json(), {"api_version": 1, "bearer": True, "features": ["modules", "logs"]})
+        self.assertEqual(response.json(), {"api_version": 1, "bearer": True, "features": ["modules", "logs", "state"]})
 
     def test_bearer_flag_follows_keycloak(self):
         with override_settings(PYOBS_AUTH={**KEYCLOAK, "SERVER_URL": ""}):
@@ -93,6 +93,7 @@ class BearerTests(_Base):
         self.token_for()
         calls = [
             ("get", "/api/statuses/?host=cam", {"modules": []}),
+            ("get", "/api/state/?host=cam", {"modules": []}),
             ("get", "/api/modules/camera/status/?host=cam", {"status": "running"}),
             ("post", "/api/modules/camera/start/?host=cam", {"success": True}),
             ("post", "/api/modules/camera/stop/?host=cam", {"success": True}),

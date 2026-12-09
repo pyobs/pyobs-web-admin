@@ -9,6 +9,13 @@ Entries for releases before this file existed were generated from commit subject
 
 ## [Unreleased]
 
+### Added
+
+- `GET /api/state/`: the state that the running modules have published (last value per interface, e.g. the motion
+  status of a roof), read from their control sockets (pyobs-core >= 2.40; in systemd mode via `pyobsd state`).
+  `?interfaces=` limits it, `?host=` picks the host. Available with a Keycloak token. `/api/app/` lists `"state"`
+  in `features`.
+
 ## [2.9.0] - 2026-12-09
 
 ### Added

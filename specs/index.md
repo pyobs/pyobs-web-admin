@@ -14,4 +14,5 @@ happen to touch this repo (tagged with a `Repos:` line there) — e.g.
 Keycloak groups; replaces this repo's Django-admin activation for Keycloak-linked users), and
 `../../pyobs-core/specs/plans/2026-11-25-pyobsd-systemd-mode.md` (systemd mode for pyobsd,
 pyobs-core part released in 2.30.0/2.30.1; this repo's part is `plans/2026-11-26-pyobsd-systemd-mode.md`,
-released in 2.5.0).
+released in 2.5.0), and `../../pyobs-core/specs/plans/2026-12-09-module-state-via-control-socket.md`
+(proposed: `api/state/` with the published module state from the control socket, step 2 of that plan).

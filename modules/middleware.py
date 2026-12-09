@@ -18,6 +18,7 @@ _logger = logging.getLogger(__name__)
 BEARER_ALLOWED_URL_NAMES = frozenset({
     "api_app_me",
     "api_all_statuses",
+    "api_state",
     "api_status",
     "api_start",
     "api_stop",
