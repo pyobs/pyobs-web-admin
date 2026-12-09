@@ -1157,6 +1157,32 @@ def get_control_statuses(names: list[str]) -> dict[str, dict[str, Any] | None]:
         return dict(zip(names, pool.map(get_control_status, names)))
 
 
+def _get_control_state(name: str, interfaces: list[str] | None) -> dict[str, Any] | None:
+    """What a running module says about its published state on its control socket. None if it can't be asked,
+    {"ok": False, ...} if it doesn't answer or doesn't know the command (older pyobs-core)."""
+    pid = _read_pid(name)
+    if pid is None or not _is_alive(pid):
+        return None
+    options = {"interfaces": interfaces} if interfaces else {}
+    try:
+        return control.request(_control_socket(name), "state", timeout=_CONTROL_TIMEOUT, **options)
+    except TimeoutError:
+        return {"ok": False, "error": "no answer"}
+    except (OSError, ValueError):
+        return None
+
+
+def get_control_states(names: list[str], interfaces: list[str] | None = None) -> dict[str, dict[str, Any] | None]:
+    """The published state of several running modules at once (pyobs-core >= 2.40), by the same rules as
+    get_control_statuses()."""
+    if not names:
+        return {}
+    if _systemd_mode():
+        return systemd_mode.get_control_states(names, interfaces)
+    with ThreadPoolExecutor(max_workers=len(names)) as pool:
+        return dict(zip(names, pool.map(lambda name: _get_control_state(name, interfaces), names)))
+
+
 # an event loop that has not run for this long is worth a remark, the same as for pyobsd
 _LOOP_BLOCKED_SECONDS = 3.0
 

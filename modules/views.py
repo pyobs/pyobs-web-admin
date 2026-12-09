@@ -140,7 +140,7 @@ def api_app(request):
     return JsonResponse({
         "api_version": APP_API_VERSION,
         "bearer": keycloak_configured(),
-        "features": ["modules", "logs"],
+        "features": ["modules", "logs", "state"],
     })
 
 
@@ -569,6 +569,42 @@ def api_all_statuses(request):
             "versions": versions, "outdated": outdated, "config_stale": config_stale, **_stop_info(m, status, control),
         })
     return JsonResponse({"modules": result, "installed": installed})
+
+
+_INTERFACE_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9]{0,63}$")
+
+
+@require_GET
+def api_state(request):
+    """The state that the running modules have published (pyobs-core >= 2.40), read from their control sockets.
+
+    ?interfaces=IMotion,IReady limits it to those interfaces. One entry per module (a config file with several
+    modules gives several), with "process" the name of the config file and "status" its status. A module that
+    answered has "interfaces" (everything it implements), "states" and "updated" (Unix time, per interface); one that
+    is running but did not answer has "error". A module that isn't running only has name, process and status."""
+    interfaces = [i for i in request.GET.get("interfaces", "").split(",") if i]
+    if len(interfaces) > 50 or not all(_INTERFACE_NAME.match(i) for i in interfaces):
+        return JsonResponse({"error": "Invalid interfaces"}, status=400)
+    host = _active_host(request)
+    if host:
+        return _proxy(host, "GET", "/api/state/", params={"interfaces": ",".join(interfaces)} if interfaces else None)
+    modules = services.list_modules()
+    statuses = {m: services.get_module_status(m) for m in modules}
+    replies = services.get_control_states([m for m in modules if statuses[m] in _ALIVE], interfaces or None)
+    result = []
+    for m in modules:
+        reply = replies.get(m)
+        base = {"name": m, "process": m, "status": statuses[m]}
+        if statuses[m] not in _ALIVE:
+            result.append(base)
+        elif reply is None:
+            result.append({**base, "error": "not available"})
+        elif not reply.get("ok"):
+            result.append({**base, "error": reply.get("error") or "no answer"})
+        else:
+            for entry in reply.get("modules", []):
+                result.append({**base, **entry})
+    return JsonResponse({"modules": result})
 
 
 @require_GET

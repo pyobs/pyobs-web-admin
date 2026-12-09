@@ -277,13 +277,19 @@ token>`, instead of a session. The same group gate applies as for the browser lo
 - **Audience:** the token must be meant for this instance: its `aud` is `CLIENT_ID`, or
   `PYOBS_AUTH["AUDIENCE"]` if that is set. In Keycloak, add an audience mapper (the instance's
   client ID) to the app's client, so the app's tokens carry it.
-- **Allow-list:** only `GET /api/app/me/`, `GET /api/statuses/`, `GET /api/modules/<name>/status/`,
+- **Allow-list:** only `GET /api/app/me/`, `GET /api/statuses/`, `GET /api/state/`, `GET /api/modules/<name>/status/`,
   `POST /api/modules/<name>/{start,stop,restart}/` and `GET /api/modules/<name>/logs/`. Everything
   else answers 403 `{"error": "Not available with a token"}`. A refused token is a 401 or 403 in
   JSON, never a login redirect, and never falls back to a session. 503 if Keycloak cannot be
   reached.
 - **Host:** `?host=<name>` (a name from `HUB_HOSTS`, or `localhost`) picks the host for one request.
   Unknown names are a 400. Session requests may use it too.
+- **`GET /api/state/`** returns what the running modules have published (the last state per interface, e.g.
+  `IMotion` for a roof), read from their control sockets (pyobs-core >= 2.40, see `pyobsd state`).
+  `?interfaces=IMotion,IReady` limits it. One entry per module: `name`, `process` (the config file), `status`, and for
+  a module that answered `interfaces` (all it implements), `states` and `updated` (Unix time per interface); `error`
+  for a running one that didn't. A host with an older pyobs-core gives `error` entries, and `/api/app/` lists
+  `"state"` in `features` once this endpoint exists. Follows `?host=` like `/api/statuses/`.
 - **`GET /api/app/`** is public and tells a client what it is talking to:
   `{"api_version": 1, "bearer": true, "features": ["modules", "logs"]}`. `api_version` changes
   when a response the app reads changes incompatibly.
