@@ -1,6 +1,7 @@
 import json
 import re
 import secrets
+import socket
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -14,6 +15,7 @@ from django.shortcuts import redirect, render
 from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
+from pyobs_auth.settings import keycloak_configured
 
 from modules import audit, ejabberd, proxy, services
 from pyobs_web_admin.authentication import emergency
@@ -123,10 +125,38 @@ def _module_page_exists_for_host(next_url: str, host_name: str) -> bool:
     return module_name in services.list_modules()
 
 
+# ── App API (the pyobs app, with a token or a session) ─────────────────────
+
+# Bump when a response the app reads changes incompatibly. Phones update late.
+APP_API_VERSION = 1
+
+
+@require_GET
+def api_app(request):
+    """Public: whether this is a web-admin the app can talk to, and how. No user data."""
+    return JsonResponse({
+        "api_version": APP_API_VERSION,
+        "bearer": keycloak_configured(),
+        "features": ["modules", "logs"],
+    })
+
+
+@require_GET
+def api_app_me(request):
+    """Who is asking, and which hosts they can choose from."""
+    hosts = [
+        {"name": h["name"], "label": socket.gethostname() if h["name"] == "localhost" else h["name"]}
+        for h in proxy.all_hosts()
+    ]
+    return JsonResponse({"username": audit.identify(request)[0], "hosts": hosts})
+
+
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
 def _active_host(request) -> dict | None:
-    return proxy.get_host_config(request.session.get("active_host", "localhost"))
+    # ?host= (checked by HostParamMiddleware) wins over the session's active host
+    name = getattr(request, "_host_name", None) or request.session.get("active_host", "localhost")
+    return proxy.get_host_config(name)
 
 
 def _proxy(host: dict, method: str, path: str, **kwargs) -> JsonResponse:

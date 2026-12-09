@@ -41,6 +41,8 @@ def identify(request) -> tuple[str, str]:
     """(actor, how they are authenticated) of a request that got past LoginRequiredMiddleware."""
     if getattr(request, "_hub_authenticated", False):
         return request._hub_client, f"hub:{request._hub_client}"
+    if getattr(request, "_bearer_authenticated", False):
+        return request.user.username, "keycloak-bearer"
     if request.session.get("authenticated"):
         method = "emergency-link" if request.session.get("emergency") else "shared-login"
         return request.session.get("username", ""), method
