@@ -1,13 +1,20 @@
 from django.contrib import admin
+from django.http import HttpResponsePermanentRedirect
+from django.templatetags.static import static
 from django.urls import include, path
-from django.views.generic.base import RedirectView
 
 from modules.views import emergency_login_view, login_view, logout_view
+
+
+def _favicon(request):
+    # static() includes the URL prefix (STATIC_URL), a literal "/static/..." would not.
+    return HttpResponsePermanentRedirect(static("img/favicon.ico"))
+
 
 urlpatterns = [
     # Browsers request this at the site root regardless of STATIC_URL; redirect rather than
     # duplicate static-serving machinery.
-    path("favicon.ico", RedirectView.as_view(url="/static/img/favicon.ico", permanent=True)),
+    path("favicon.ico", _favicon),
     path("login/", login_view, name="login"),
     path("login/emergency/<str:token>/", emergency_login_view, name="emergency_login"),
     path("logout/", logout_view, name="logout"),

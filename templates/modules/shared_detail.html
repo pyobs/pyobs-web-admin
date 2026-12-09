@@ -59,7 +59,7 @@ async function saveConfig() {
   const content = configEditor.getValue();
   const status = document.getElementById('save-status');
   try {
-    const resp = await fetch(`/api/shared/${CONFIG_NAME}/config/`, {
+    const resp = await fetch(`${BASE_URL}api/shared/${CONFIG_NAME}/config/`, {
       method: 'POST',
       headers: {'Content-Type': 'application/json', 'X-CSRFToken': getCsrfToken()},
       body: JSON.stringify({content}),
@@ -75,7 +75,7 @@ async function saveConfig() {
 }
 
 async function reloadConfig() {
-  const resp = await fetch(`/api/shared/${CONFIG_NAME}/config/`);
+  const resp = await fetch(`${BASE_URL}api/shared/${CONFIG_NAME}/config/`);
   const data = await resp.json();
   configEditor.setValue(data.content);
 }

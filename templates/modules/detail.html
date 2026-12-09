@@ -360,7 +360,7 @@ function statusText(data) {
 }
 
 async function updateStatus() {
-  const resp = await fetch(`/api/modules/${MODULE}/status/`);
+  const resp = await fetch(`${BASE_URL}api/modules/${MODULE}/status/`);
   const data = await resp.json();
   const badge = document.getElementById('status-badge');
   const colors = {running: 'success', starting: 'info', stopping: 'warning', failed: 'danger', stopped: 'danger', unknown: 'secondary'};
@@ -459,7 +459,7 @@ async function refreshEjabberd() {
   const row = document.getElementById('stat-ejabberd-row');
   const actionsEl = document.getElementById('ejabberd-actions');
   try {
-    const resp = await fetch(`/api/modules/${MODULE}/ejabberd/`);
+    const resp = await fetch(`${BASE_URL}api/modules/${MODULE}/ejabberd/`);
     const data = await resp.json();
     ejabberdState = data;
     if (!data.comm_user) {
@@ -627,7 +627,7 @@ async function submitEjabberdConfirm() {
   const confirmBtn = document.getElementById('ejabberd-confirm-btn');
   confirmBtn.disabled = true;
   try {
-    const resp = await fetch(`/api/modules/${MODULE}/ejabberd/${cfg.endpoint}/`, {
+    const resp = await fetch(`${BASE_URL}api/modules/${MODULE}/ejabberd/${cfg.endpoint}/`, {
       method: 'POST',
       headers: {'X-CSRFToken': getCsrfToken(), 'Content-Type': 'application/json'},
       body: JSON.stringify({}),
@@ -651,11 +651,11 @@ async function submitEjabberdConfirm() {
 // ── Activate / Deactivate ─────────────────────────────────────────────────────
 async function toggleActive(action) {
   const newName = action === 'deactivate' ? `_${MODULE}` : MODULE.slice(1);
-  await fetch(`/api/modules/${MODULE}/${action}/`, {
+  await fetch(`${BASE_URL}api/modules/${MODULE}/${action}/`, {
     method: 'POST',
     headers: {'X-CSRFToken': getCsrfToken()},
   });
-  window.location.href = `/modules/${newName}/`;
+  window.location.href = `${BASE_URL}modules/${newName}/`;
 }
 
 // ── Start / Stop ──────────────────────────────────────────────────────────────
@@ -674,7 +674,7 @@ async function controlModule(action, warmup = false) {
   try {
     const headers = {'X-CSRFToken': getCsrfToken()};
     if (warmup) headers['Content-Type'] = 'application/json';
-    const resp = await fetch(`/api/modules/${MODULE}/${action}/`, {
+    const resp = await fetch(`${BASE_URL}api/modules/${MODULE}/${action}/`, {
       method: 'POST',
       headers,
       body: warmup ? JSON.stringify({warmup: true}) : undefined,
@@ -695,7 +695,7 @@ async function controlModule(action, warmup = false) {
 // the module's answer, or why there is none, e.g. from a hub's host with an older web-admin
 async function diagnosticsRequest(path, options) {
   try {
-    const data = await (await fetch(`/api/modules/${MODULE}/${path}/`, options)).json();
+    const data = await (await fetch(`${BASE_URL}api/modules/${MODULE}/${path}/`, options)).json();
     return {success: Boolean(data.success), output: data.output || data.error || ''};
   } catch (e) {
     return {success: false, output: `Request failed: ${e}`};
@@ -989,7 +989,7 @@ async function fetchLogs() {
     if (until) params.set('until', until);
     const filter = filterEl.value;
     if (filter) params.set('filter', filter);
-    const data = await fetchJson(`/api/modules/${MODULE}/logs/?${params}`);
+    const data = await fetchJson(`${BASE_URL}api/modules/${MODULE}/logs/?${params}`);
     if (data.error) {
       searchFailed = true;
       setOlderStatus(`Search failed: ${data.error}`);
@@ -1062,7 +1062,7 @@ async function fetchOlderLogs() {
     if (until) params.set('until', until);
     const filter = filterEl.value;
     if (filter) params.set('filter', filter);
-    const data = await fetchJson(`/api/modules/${MODULE}/logs/?${params}`);
+    const data = await fetchJson(`${BASE_URL}api/modules/${MODULE}/logs/?${params}`);
     if (data.error) {
       searchFailed = true;
       setOlderStatus(`Search failed: ${data.error}`);
@@ -1219,7 +1219,7 @@ function updateIncludesBar() {
     matches.map(m => {
       const filename = m[1];
       const name = filename.replace(/\.yaml$/, '');
-      return `<a href="/shared/${name}/" class="badge bg-secondary text-light text-decoration-none">${name}</a>`;
+      return `<a href="${BASE_URL}shared/${name}/" class="badge bg-secondary text-light text-decoration-none">${name}</a>`;
     }).join('');
 }
 
@@ -1227,7 +1227,7 @@ async function saveConfig() {
   const content = configEditor.getValue();
   const status = document.getElementById('save-status');
   try {
-    const resp = await fetch(`/api/modules/${MODULE}/config/`, {
+    const resp = await fetch(`${BASE_URL}api/modules/${MODULE}/config/`, {
       method: 'POST',
       headers: {'Content-Type': 'application/json', 'X-CSRFToken': getCsrfToken()},
       body: JSON.stringify({content}),
@@ -1243,7 +1243,7 @@ async function saveConfig() {
 }
 
 async function reloadConfig() {
-  const resp = await fetch(`/api/modules/${MODULE}/config/`);
+  const resp = await fetch(`${BASE_URL}api/modules/${MODULE}/config/`);
   const data = await resp.json();
   configEditor.setValue(data.content);
 }
@@ -1267,7 +1267,7 @@ if (initialTab) bootstrap.Tab.getOrCreateInstance(initialTab).show();
 // ── Init ──────────────────────────────────────────────────────────────────────
 async function refreshLogStats() {
   try {
-    const resp = await fetch(`/api/modules/${MODULE}/log-stats/`);
+    const resp = await fetch(`${BASE_URL}api/modules/${MODULE}/log-stats/`);
     const data = await resp.json();
     for (const [level, count] of Object.entries(data.stats)) {
       const el = document.getElementById(`logcount-${level}`);
@@ -1407,7 +1407,7 @@ function populateAclTab(data) {
   }
 
   if (data.source) {
-    const sharedUrl = ACTIVE_HOST === 'localhost' ? `/shared/${data.source}/` : `/set-host/${ACTIVE_HOST}/?next=/shared/${data.source}/`;
+    const sharedUrl = ACTIVE_HOST === 'localhost' ? `${BASE_URL}shared/${data.source}/` : `${BASE_URL}set-host/${ACTIVE_HOST}/?next=${BASE_URL}shared/${data.source}/`;
     const box = document.getElementById('acl-tab-source');
     box.innerHTML = `<i class="bi bi-file-earmark-text me-1"></i>This module's acl: block comes from shared fragment
       <strong>${data.source}</strong> — editing it here would also change every other module that includes it.
@@ -1469,7 +1469,7 @@ async function fetchAclTab() {
   if (aclTabLoaded) return;
   aclTabLoaded = true;
   try {
-    const resp = await fetch(`/api/modules/${MODULE}/acl/`);
+    const resp = await fetch(`${BASE_URL}api/modules/${MODULE}/acl/`);
     const data = await resp.json();
     populateAclTab(data);
   } catch (e) {
@@ -1522,7 +1522,7 @@ async function submitAclTab(acl) {
   const errBox = document.getElementById('acl-tab-save-error');
   errBox.classList.add('d-none');
   try {
-    const resp = await fetch(`/api/modules/${MODULE}/acl/`, {
+    const resp = await fetch(`${BASE_URL}api/modules/${MODULE}/acl/`, {
       method: 'POST',
       headers: {'Content-Type': 'application/json', 'X-CSRFToken': getCsrfToken()},
       body: JSON.stringify({acl, host: ACTIVE_HOST}),
