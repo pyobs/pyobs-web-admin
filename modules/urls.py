@@ -20,6 +20,7 @@ urlpatterns = [
     path("api/app/", views.api_app, name="api_app"),
     path("api/app/me/", views.api_app_me, name="api_app_me"),
     path("api/statuses/", views.api_all_statuses, name="api_all_statuses"),
+    path("api/state/", views.api_state, name="api_state"),
     path("api/modules/classes/", views.api_module_classes, name="api_module_classes"),
     path("api/packages/", views.api_packages, name="api_packages"),
     path("api/packages/update/status/", views.api_package_update_status, name="api_package_update_status"),

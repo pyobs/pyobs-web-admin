@@ -120,6 +120,28 @@ def get_module_info(name: str) -> dict[str, Any]:
     return info
 
 
+# `pyobsd state` asks all modules at once, each with a 1 s timeout
+_STATE_TIMEOUT = 10
+
+
+def get_control_states(names: list[str], interfaces: list[str] | None = None) -> dict[str, dict[str, Any] | None]:
+    """What the given modules say about their published state, by `pyobsd state --json` (pyobs-core >= 2.40). None for
+    a module that can't be asked (not running, older pyobs-core), also for all of them if pyobsd can't help."""
+    args = ["state", "--json"]
+    for interface in interfaces or []:
+        args += ["--interface", interface]
+    # after "--", so that a module name can't be taken for an option
+    args += ["--", *names]
+    try:
+        result = run(*args, timeout=_STATE_TIMEOUT)
+        replies = json.loads(result.stdout) if result.returncode == 0 else {}
+    except (PyobsdError, ValueError):
+        replies = {}
+    if not isinstance(replies, dict):
+        replies = {}
+    return {name: replies[name] if isinstance(replies.get(name), dict) else None for name in names}
+
+
 def get_control_status(name: str) -> dict[str, Any] | None:
     """What the module says on its control socket, which pyobsd (pyobs-core >= 2.37) already asked it."""
     try:

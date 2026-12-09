@@ -2580,6 +2580,48 @@ class ControlStatusTests(unittest.TestCase):
         self.assertLess(time.monotonic() - start, 1.2)
         self.assertEqual(statuses, {name: {"ok": False, "error": "no answer"} for name in names})
 
+    @staticmethod
+    def _state_reply() -> dict:
+        return {
+            "ok": True,
+            "modules": [{"name": "camera", "interfaces": ["IMotion"], "states": {"IMotion": {}}, "updated": {}}],
+        }
+
+    def test_state_from_socket_with_filter(self):
+        server = self._serve(self._state_reply())
+        self.assertEqual(services.get_control_states(["camera"], ["IMotion"]), {"camera": self._state_reply()})
+        self.assertEqual(server.requests, [{"command": "state", "interfaces": ["IMotion"]}])
+
+    def test_state_from_socket_without_filter(self):
+        server = self._serve(self._state_reply())
+        services.get_control_states(["camera"])
+        self.assertEqual(server.requests, [{"command": "state"}])
+
+    def test_state_of_modules_that_cannot_be_asked(self):
+        # no socket, a stale one, a module that isn't running, and none at all
+        self.assertEqual(services.get_control_states(["camera"]), {"camera": None})
+        self.assertEqual(services.get_control_states([]), {})
+        server = self._serve(self._state_reply())
+        (self.tmp_path / "run" / "camera.pid").unlink()
+        self.assertEqual(services.get_control_states(["camera"]), {"camera": None})
+        self.assertEqual(server.requests, [])
+
+    def test_state_of_an_older_pyobs_core_is_passed_on(self):
+        reply = {"ok": False, "error": "Unknown command: 'state'"}
+        self._serve(reply)
+        self.assertEqual(services.get_control_states(["camera"]), {"camera": reply})
+
+    def test_state_of_hanging_sockets_in_parallel(self):
+        names = ["camera", "dome", "roof"]
+        for name in names:
+            (self.tmp_path / "run" / f"{name}.pid").write_text(str(os.getpid()))
+            self._serve(None, name)
+        with patch.object(services, "_CONTROL_TIMEOUT", 0.5):
+            start = time.monotonic()
+            states = services.get_control_states(names)
+        self.assertLess(time.monotonic() - start, 1.2)
+        self.assertEqual(states, {name: {"ok": False, "error": "no answer"} for name in names})
+
     def test_restart_with_same_pid_updates_versions(self):
         self.assertEqual(
             services.get_module_versions("camera", self._reply(1000.0, "2.37.1")), {"pyobs-core": "2.37.1"}
@@ -4409,6 +4451,91 @@ class ApiStatusVersionsTests(unittest.TestCase):
         mock_pkgs.assert_called_once()
 
 
+class ApiStateTests(unittest.TestCase):
+    """api_state: what the running modules published, one entry per module, from their control sockets."""
+
+    def setUp(self):
+        self.factory = RequestFactory()
+
+    def _get(self, query: str = ""):
+        request = self.factory.get("/api/state/" + query)
+        request.session = {}
+        return views.api_state(request)
+
+    @staticmethod
+    def _entry(name: str, **fields) -> dict:
+        return {"name": name, "interfaces": ["IRoof", "IMotion"], "states": {"IMotion": {"status": "parked"}},
+                "updated": {"IMotion": 1.0}, **fields}
+
+    @patch("modules.services.get_control_states")
+    @patch("modules.services.get_module_status")
+    @patch("modules.services.list_modules")
+    def test_one_entry_per_module_with_what_it_answered(self, mock_list, mock_status, mock_states):
+        mock_list.return_value = ["_dome", "camera", "multi", "old", "roof", "silent"]
+        mock_status.side_effect = lambda m: "stopped" if m == "_dome" else "running"
+        mock_states.return_value = {
+            "camera": {"ok": True, "modules": [self._entry("camera")]},
+            "multi": {"ok": True, "modules": [self._entry("a"), self._entry("b")]},
+            "old": {"ok": False, "error": "Unknown command: 'state'"},
+            "roof": {"ok": True, "modules": [self._entry("roof")]},
+            "silent": {"ok": False, "error": "no answer"},
+        }
+        modules = json.loads(self._get().content)["modules"]
+        self.assertEqual([(m["name"], m["process"]) for m in modules], [
+            ("_dome", "_dome"), ("camera", "camera"), ("a", "multi"), ("b", "multi"), ("old", "old"), ("roof", "roof"),
+            ("silent", "silent"),
+        ])
+        by_name = {m["name"]: m for m in modules}
+        self.assertEqual(by_name["_dome"], {"name": "_dome", "process": "_dome", "status": "stopped"})
+        self.assertEqual(by_name["roof"]["states"], {"IMotion": {"status": "parked"}})
+        self.assertEqual(by_name["roof"]["status"], "running")
+        self.assertEqual(by_name["old"]["error"], "Unknown command: 'state'")
+        self.assertEqual(by_name["silent"]["error"], "no answer")
+        self.assertNotIn("states", by_name["silent"])
+        # only the modules that run are asked
+        self.assertNotIn("_dome", mock_states.call_args.args[0])
+
+    @patch("modules.services.get_control_states", return_value={"camera": None})
+    @patch("modules.services.get_module_status", return_value="running")
+    @patch("modules.services.list_modules", return_value=["camera"])
+    def test_a_running_module_that_cannot_be_asked(self, _list, _status, _states):
+        self.assertEqual(
+            json.loads(self._get().content)["modules"],
+            [{"name": "camera", "process": "camera", "status": "running", "error": "not available"}],
+        )
+
+    @patch("modules.services.get_control_states", return_value={})
+    @patch("modules.services.get_module_status", return_value="running")
+    @patch("modules.services.list_modules", return_value=["camera"])
+    def test_the_filter_is_passed_on(self, _list, _status, mock_states):
+        self._get("?interfaces=IMotion,IReady")
+        self.assertEqual(mock_states.call_args.args, (["camera"], ["IMotion", "IReady"]))
+        self._get()
+        self.assertEqual(mock_states.call_args.args, (["camera"], None))
+
+    def test_a_bad_filter_is_refused(self):
+        for query in ("?interfaces=IMotion,../x", "?interfaces=I%20Motion", "?interfaces=1Motion",
+                      "?interfaces=" + ",".join(f"I{n}" for n in range(51))):
+            with self.subTest(query=query[:40]):
+                response = self._get(query)
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(json.loads(response.content), {"error": "Invalid interfaces"})
+
+    @override_settings(HUB_HOSTS=[{"name": "cam", "url": "http://cam:8765", "token": "t"}])
+    @patch("modules.proxy.call", return_value={"modules": []})
+    def test_a_remote_host_is_asked_with_the_filter(self, mock_call):
+        request = self.factory.get("/api/state/?interfaces=IMotion")
+        request.session = {"active_host": "cam"}
+        response = views.api_state(request)
+        self.assertEqual(json.loads(response.content), {"modules": []})
+        self.assertEqual(mock_call.call_args.args[1:], ("GET", "/api/state/"))
+        self.assertEqual(mock_call.call_args.kwargs, {"params": {"interfaces": "IMotion"}})
+
+    def test_the_app_is_told_about_the_endpoint(self):
+        request = self.factory.get("/api/app/")
+        self.assertIn("state", json.loads(views.api_app(request).content)["features"])
+
+
 class ListPyobsPackagesCachedTests(unittest.TestCase):
     def setUp(self):
         services._pyobs_packages_cache = None
@@ -5675,6 +5802,7 @@ class SystemdModeTests(unittest.TestCase):
         services._module_versions_cache.clear()
         self.calls = []
         self.rc = {}
+        self.state = {}
         self.status = {
             "camera": {"mode": "systemd", "enabled": True, "running": True, "state": "running", "stop_deadline": None,
                        "pid": os.getpid(), "restarts": 2, "uptime": 100.0, "rss_mb": 50.04},
@@ -5699,6 +5827,9 @@ class SystemdModeTests(unittest.TestCase):
         self.assertIs(kwargs.get("stdin"), subprocess.DEVNULL)
         if cmd[1] == "status":
             return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(self.status), stderr="")
+        if cmd[1] == "state":
+            rc = self.rc.get("state", 0)
+            return subprocess.CompletedProcess(cmd, rc, stdout=json.dumps(self.state) if rc == 0 else "", stderr="")
         return subprocess.CompletedProcess(cmd, self.rc.get(cmd[1], 0), stdout=f"{cmd[1]} done\n", stderr="")
 
     def _control_calls(self):
@@ -5723,6 +5854,29 @@ class SystemdModeTests(unittest.TestCase):
         statuses = services.get_control_statuses(["camera", "_dome"])
         self.assertEqual(statuses, {"camera": self.status["camera"]["control"], "_dome": None})
         self.assertEqual(self.calls, [["status", "--json"]])
+
+    def test_control_states_from_pyobsd(self):
+        reply = {"ok": True, "modules": [{"name": "camera", "interfaces": [], "states": {}, "updated": {}}]}
+        self.state = {"camera": reply, "roof": None, "other": reply}
+        states = services.get_control_states(["camera", "roof", "focus"], ["IMotion", "IReady"])
+        self.assertEqual(states, {"camera": reply, "roof": None, "focus": None})
+        # one call for all modules, and a module name can't be taken for an option
+        self.assertEqual(
+            self.calls, [["state", "--json", "--interface", "IMotion", "--interface", "IReady", "--", "camera", "roof", "focus"]]
+        )
+
+    def test_control_states_without_filter(self):
+        services.get_control_states(["camera"])
+        self.assertEqual(self.calls, [["state", "--json", "--", "camera"]])
+
+    def test_control_states_when_pyobsd_cannot_help(self):
+        # an older pyobsd doesn't know the command
+        self.rc["state"] = 2
+        self.assertEqual(services.get_control_states(["camera", "roof"]), {"camera": None, "roof": None})
+        # nonsense on stdout
+        self.rc["state"] = 0
+        self.state = ["not", "a", "dict"]
+        self.assertEqual(services.get_control_states(["camera"]), {"camera": None})
 
     def test_versions_after_restart_with_same_pid(self):
         for start_time, version in ((1000.0, "2.37.1"), (2000.0, "2.37.2")):
