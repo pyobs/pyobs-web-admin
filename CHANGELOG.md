@@ -9,6 +9,8 @@ Entries for releases before this file existed were generated from commit subject
 
 ## [Unreleased]
 
+## [2.9.0] - 2026-12-09
+
 ### Added
 
 - The pyobs app can sign in with a Keycloak token (`Authorization: Bearer`) and use a small part of the API: module
