@@ -9,12 +9,31 @@ Entries for releases before this file existed were generated from commit subject
 
 ## [Unreleased]
 
+## [2.10.1] - 2026-12-16
+
+### Fixed
+
+- Activating or deactivating a module whose config can't be renamed (e.g. no write access to the config directory)
+  returns the reason instead of a bare "Server Error (500)". Deactivating checks write access before it stops the
+  module, so a failed rename no longer leaves it stopped but still active. Creating a module returns such errors as
+  JSON, too.
+- Unhandled exceptions in views are logged to stderr (the service's journal). Without `DEBUG` they were lost.
+
+## [2.10.0] - 2026-12-09
+
 ### Added
 
 - `GET /api/state/`: the state that the running modules have published (last value per interface, e.g. the motion
   status of a roof), read from their control sockets (pyobs-core >= 2.40; in systemd mode via `pyobsd state`).
   `?interfaces=` limits it, `?host=` picks the host. Available with a Keycloak token. `/api/app/` lists `"state"`
   in `features`.
+
+## [2.9.1] - 2026-12-09
+
+### Added
+
+- `URL_PREFIX` in `local_settings.py` serves the app under a sub-path (e.g. `https://host/admin/`) instead of at the
+  root of its own (sub)domain.
 
 ## [2.9.0] - 2026-12-09
 

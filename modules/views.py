@@ -957,6 +957,8 @@ def api_create_module(request):
         return JsonResponse({"success": False, "error": str(e)}, status=400)
     except FileExistsError as e:
         return JsonResponse({"success": False, "error": str(e)}, status=409)
+    except OSError as e:
+        return JsonResponse({"success": False, "error": str(e)}, status=500)
 
 
 @require_GET

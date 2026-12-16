@@ -1651,10 +1651,16 @@ def deactivate_module(name: str) -> tuple[bool, str]:
     config = _config_dir() / f"{name}.yaml"
     if not config.exists():
         return False, f"Config not found: {config}"
+    # check before stopping, else a failed rename leaves the module stopped but still active
+    if not os.access(_config_dir(), os.W_OK):
+        return False, f"Cannot deactivate {name}: no write access to {_config_dir()}"
     # in systemd mode, also one that is starting or waiting for an automatic restart
     if get_module_status(name) in ("running", "starting", "failed"):
         stop_module(name)
-    config.rename(_config_dir() / f"_{name}.yaml")
+    try:
+        config.rename(_config_dir() / f"_{name}.yaml")
+    except OSError as e:
+        return False, f"Cannot deactivate {name}: {e}"
     return True, f"Deactivated {name}"
 
 
@@ -1669,7 +1675,10 @@ def activate_module(name: str) -> tuple[bool, str]:
     new_config = _config_dir() / f"{new_name}.yaml"
     if new_config.exists():
         return False, f"Config already exists: {new_config}"
-    config.rename(new_config)
+    try:
+        config.rename(new_config)
+    except OSError as e:
+        return False, f"Cannot activate {new_name}: {e}"
     return True, f"Activated {new_name}"
 
 

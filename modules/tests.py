@@ -5996,6 +5996,27 @@ class SystemdModeTests(unittest.TestCase):
         self.assertEqual(self._control_calls(), [["stop", "--no-wait", "camera"]])
         self.assertTrue((self.config_dir / "_camera.yaml").exists())
 
+    def test_deactivate_without_write_access_keeps_module_running(self):
+        with patch.object(services.os, "access", return_value=False):
+            ok, output = services.deactivate_module("camera")
+        self.assertFalse(ok)
+        self.assertIn("no write access", output)
+        self.assertEqual(self._control_calls(), [])
+        self.assertTrue((self.config_dir / "camera.yaml").exists())
+
+    def test_deactivate_rename_error_is_returned(self):
+        with patch.object(Path, "rename", side_effect=PermissionError("Permission denied")):
+            ok, output = services.deactivate_module("camera")
+        self.assertFalse(ok)
+        self.assertIn("Permission denied", output)
+
+    def test_activate_rename_error_is_returned(self):
+        with patch.object(Path, "rename", side_effect=PermissionError("Permission denied")):
+            ok, output = services.activate_module("_dome")
+        self.assertFalse(ok)
+        self.assertIn("Permission denied", output)
+        self.assertTrue((self.config_dir / "_dome.yaml").exists())
+
     def test_status_api_has_systemd_fields(self):
         request = RequestFactory().get("/")
         request.session = {}
