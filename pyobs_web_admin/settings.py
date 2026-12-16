@@ -277,6 +277,15 @@ EJABBERDCTL = "ejabberdctl"
 # moving back to a subdomain only needs this setting cleared.
 URL_PREFIX = ""
 
+# Unhandled exceptions in views (500s) go to stderr, i.e. the journal of the service. Django's own default only
+# prints them with DEBUG on, so in production they were lost.
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "handlers": {"stderr": {"class": "logging.StreamHandler"}},
+    "loggers": {"django.request": {"handlers": ["stderr"], "level": "ERROR", "propagate": False}},
+}
+
 try:
     from pyobs_web_admin.local_settings import *  # noqa: F401,F403
 except ImportError:
