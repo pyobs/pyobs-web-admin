@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.12"
 
 [[package]]
@@ -338,7 +338,7 @@ crypto = [
 
 [[package]]
 name = "pyobs-auth"
-version = "2.2.0"
+version = "2.3.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "django" },
@@ -346,14 +346,14 @@ dependencies = [
     { name = "pyjwt", extra = ["crypto"] },
     { name = "requests" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/f8/42/79bd59e954a52b090beb96144c5ddec653c5effed6b92067ee87017dbd2c/pyobs_auth-2.2.0.tar.gz", hash = "sha256:ec6c8114f00decf296f66f1e40cab55e53a63db8de44001150644826f3903d83", size = 16128, upload-time = "2026-12-08T16:07:41.052Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/d6/63/60f3b534067964b1c3d96fa59db7b22d0baadaff8e1a1929ee045f484460/pyobs_auth-2.3.0.tar.gz", hash = "sha256:e4fb8f4e53f28a04263a041b2f8c6f111549df116c8b8d6537acdaa4a86302c5", size = 17369, upload-time = "2026-12-20T00:47:21.945Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/3e/67/0394a4bb06646229fc93139b91a6e66193ea88d1929ea73e2bbf20c0d36c/pyobs_auth-2.2.0-py3-none-any.whl", hash = "sha256:04f528c8e0a73c8df58b859b874ea8210d9fedc3d9493a144e0866fcedb3c677", size = 20277, upload-time = "2026-12-08T16:07:40.217Z" },
+    { url = "https://files.pythonhosted.org/packages/45/0f/46e96106697267565661566b6f684800f4a46d7ffe56ed89e0d11bf92eab/pyobs_auth-2.3.0-py3-none-any.whl", hash = "sha256:e5e76dccd2388f21b3891e954a61b595021c966f406dfb1d82214c18032ed8bb", size = 21907, upload-time = "2026-12-20T00:47:21.232Z" },
 ]
 
 [[package]]
 name = "pyobs-web-admin"
-version = "2.10.1"
+version = "2.10.2"
 source = { virtual = "." }
 dependencies = [
     { name = "django" },
@@ -381,7 +381,7 @@ requires-dist = [
     { name = "gunicorn", specifier = ">=26.0.0" },
     { name = "packaging", specifier = ">=24.0" },
     { name = "psutil", specifier = ">=6.0" },
-    { name = "pyobs-auth", specifier = ">=2.2.0" },
+    { name = "pyobs-auth", specifier = ">=2.3.0" },
     { name = "pyyaml", specifier = ">=6.0" },
     { name = "requests", specifier = ">=2.32" },
     { name = "ruamel-yaml", specifier = ">=0.18" },
