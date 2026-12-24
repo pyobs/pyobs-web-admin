@@ -9,6 +9,24 @@ Entries for releases before this file existed were generated from commit subject
 
 ## [Unreleased]
 
+## [2.11.0] - 2026-12-24
+
+### Added
+
+- The app can read the merged logs of all modules and hosts with a Keycloak token (`GET /api/logs/`). `/api/app/` lists
+  the feature `all_logs`.
+
+### Fixed
+
+- All Logs with several hosts: lines of a host that logs to files are sorted by time instead of all at the top.
+- All Logs: a search that failed on a remote host is reported, instead of looking like no matches there.
+
+## [2.10.2] - 2026-12-20
+
+### Fixed
+
+- A page whose session has expired goes to the login page (pyobs-auth 2.3.0).
+
 ## [2.10.1] - 2026-12-16
 
 ### Fixed

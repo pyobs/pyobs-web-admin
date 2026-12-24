@@ -63,7 +63,7 @@ class AppInfoTests(_Base):
     def test_public(self):
         response = self.client.get("/api/app/")
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json(), {"api_version": 1, "bearer": True, "features": ["modules", "logs", "state"]})
+        self.assertEqual(response.json(), {"api_version": 1, "bearer": True, "features": ["modules", "logs", "all_logs", "state"]})
 
     def test_bearer_flag_follows_keycloak(self):
         with override_settings(PYOBS_AUTH={**KEYCLOAK, "SERVER_URL": ""}):
@@ -109,6 +109,22 @@ class BearerTests(_Base):
                 self.assertEqual(call.call_args.args[1], method.upper())
                 self.assertEqual(call.call_args.args[2], url.split("?")[0])
 
+    def test_all_logs_merges_the_hosts(self):
+        self.token_for()
+        remote = {"lines": ["2026-12-24 10:00:01 [INFO] (camera) a.py:1 there"], "unreachable_hosts": []}
+        here = ["2026-12-24 10:00:02 [INFO] (dome) b.py:1 here"]
+        with patch("modules.proxy.call", return_value=remote), \
+                patch("modules.views.services.get_all_logs", return_value=here):
+            response = self.client.get("/api/logs/", **AUTH)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {
+            "lines": [
+                "2026-12-24 10:00:01 [INFO] [cam] (camera) a.py:1 there",
+                "2026-12-24 10:00:02 [INFO] [localhost] (dome) b.py:1 here",
+            ],
+            "unreachable_hosts": [],
+        })
+
     def test_not_on_the_allow_list(self):
         self.token_for()
         for method, url in [
@@ -117,6 +133,7 @@ class BearerTests(_Base):
             ("post", "/api/modules/camera/kill/"),
             ("post", "/api/modules/create/"),
             ("get", "/api/packages/"),
+            ("get", "/api/log-stats/"),
             ("post", "/api/git/push/"),
             ("get", "/"),
             ("get", "/admin/"),

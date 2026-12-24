@@ -24,6 +24,7 @@ BEARER_ALLOWED_URL_NAMES = frozenset({
     "api_stop",
     "api_restart",
     "api_logs",
+    "api_all_logs",
 })
 # Public: tells a client whether this is a web-admin it can talk to, and how.
 PUBLIC_API_PATH = "/api/app/"
