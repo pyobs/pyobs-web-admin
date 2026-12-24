@@ -134,7 +134,8 @@ Logs
        (same time-range start/end date and "load older logs" semantics as the per-module
        endpoint above, forwarded unchanged to each configured host). ``{"lines": [...],
        "unreachable_hosts": [{"name", "error"}, ...]}``; each line is tagged ``[host]`` when
-       more than one host is selected.
+       more than one host is selected. ``unreachable_hosts`` also has hosts that answered but
+       couldn't search their logs (``search failed: ...``).
    * - GET
      - ``/api/log-stats/``
      - All modules' 24h level counts on the active host. ``{"modules": {name: stats, ...}}``.

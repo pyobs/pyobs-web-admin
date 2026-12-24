@@ -278,10 +278,10 @@ token>`, instead of a session. The same group gate applies as for the browser lo
   `PYOBS_AUTH["AUDIENCE"]` if that is set. In Keycloak, add an audience mapper (the instance's
   client ID) to the app's client, so the app's tokens carry it.
 - **Allow-list:** only `GET /api/app/me/`, `GET /api/statuses/`, `GET /api/state/`, `GET /api/modules/<name>/status/`,
-  `POST /api/modules/<name>/{start,stop,restart}/` and `GET /api/modules/<name>/logs/`. Everything
-  else answers 403 `{"error": "Not available with a token"}`. A refused token is a 401 or 403 in
-  JSON, never a login redirect, and never falls back to a session. 503 if Keycloak cannot be
-  reached.
+  `POST /api/modules/<name>/{start,stop,restart}/`, `GET /api/modules/<name>/logs/` and `GET /api/logs/` (all modules
+  and hosts merged, `"all_logs"` in `features`). Everything else answers 403
+  `{"error": "Not available with a token"}`. A refused token is a 401 or 403 in JSON, never a login redirect, and
+  never falls back to a session. 503 if Keycloak cannot be reached.
 - **Host:** `?host=<name>` (a name from `HUB_HOSTS`, or `localhost`) picks the host for one request.
   Unknown names are a 400. Session requests may use it too.
 - **`GET /api/state/`** returns what the running modules have published (the last state per interface, e.g.
@@ -291,7 +291,7 @@ token>`, instead of a session. The same group gate applies as for the browser lo
   for a running one that didn't. A host with an older pyobs-core gives `error` entries, and `/api/app/` lists
   `"state"` in `features` once this endpoint exists. Follows `?host=` like `/api/statuses/`.
 - **`GET /api/app/`** is public and tells a client what it is talking to:
-  `{"api_version": 1, "bearer": true, "features": ["modules", "logs"]}`. `api_version` changes
+  `{"api_version": 1, "bearer": true, "features": ["modules", "logs", "all_logs", "state"]}`. `api_version` changes
   when a response the app reads changes incompatibly.
 - **CORS:** a page on another origin may call `/api/` only if its origin is in
   `CORS_ALLOWED_ORIGINS` (`local_settings.py`, empty by default). Never with cookies.

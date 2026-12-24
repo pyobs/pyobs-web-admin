@@ -140,7 +140,7 @@ def api_app(request):
     return JsonResponse({
         "api_version": APP_API_VERSION,
         "bearer": keycloak_configured(),
-        "features": ["modules", "logs", "state"],
+        "features": ["modules", "logs", "all_logs", "state"],
     })
 
 
@@ -785,7 +785,8 @@ def api_log_stats(request, name: str):
 
 
 _LOG_TS_PREFIX_RE = re.compile(r'^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})')
-_LOG_TS_LEVEL_PREFIX_RE = re.compile(r'^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} \[\w+\])')
+# The file backend's lines have milliseconds (",123", logging's default asctime), journald's don't.
+_LOG_TS_LEVEL_PREFIX_RE = re.compile(r'^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:,\d+)? \[\w+\])')
 
 
 def _tag_host(line: str, host_name: str) -> str:
@@ -868,6 +869,10 @@ def api_all_logs(request):
                     params["until"] = until_raw
                 data = proxy.call(host_cfg, "GET", "/api/logs/", params=params)
                 host_lines = data.get("lines", [])
+                # What the remote couldn't read itself, e.g. a failed search (it calls itself
+                # "localhost"): without this it would look like "no matching lines" there.
+                for problem in data.get("unreachable_hosts", []):
+                    unreachable.append({"name": host_name, "error": problem.get("error", "")})
             except Exception as e:
                 unreachable.append({"name": host_name, "error": str(e)})
                 continue
