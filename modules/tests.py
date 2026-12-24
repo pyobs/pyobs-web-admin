@@ -3416,6 +3416,14 @@ class TagHostTests(unittest.TestCase):
             "2026-07-04 09:00:00 [INFO] [spoke1] (camera1) x.py:1 hello",
         )
 
+    def test_line_with_milliseconds_keeps_its_place_in_the_merge(self):
+        # The file backend's lines have them. With the tag in front of the time, merge_log_lines
+        # found no time and sorted all lines of that host to the top.
+        tagged = _tag_host("2026-07-04 09:00:02,123 [INFO] (camera1) x.py:1 hello", "spoke1")
+        self.assertEqual(tagged, "2026-07-04 09:00:02,123 [INFO] [spoke1] (camera1) x.py:1 hello")
+        earlier = "2026-07-04 09:00:01 [INFO] [spoke2] (dome) y.py:1 hi"
+        self.assertEqual(services.merge_log_lines([[tagged], [earlier]], lines=300), [earlier, tagged])
+
     def test_falls_back_to_prefix_when_no_leading_timestamp(self):
         self.assertEqual(_tag_host("no timestamp here", "spoke1"), "[spoke1] no timestamp here")
 
@@ -4338,6 +4346,18 @@ class ApiLogsBeforeParamTests(unittest.TestCase):
         self.assertEqual(len(data["unreachable_hosts"]), 1)
         self.assertEqual(data["unreachable_hosts"][0]["name"], "localhost")
         self.assertIn("search failed: boom", data["unreachable_hosts"][0]["error"])
+
+    @override_settings(HUB_HOSTS=[{"name": "cam", "url": "http://cam:8765", "token": "t"}])
+    @patch("modules.proxy.call")
+    def test_api_all_logs_passes_on_a_remote_hosts_search_error(self, mock_call):
+        """The remote answers 200 with its own unreachable_hosts, where it calls itself "localhost"."""
+        mock_call.return_value = {
+            "lines": [], "unreachable_hosts": [{"name": "localhost", "error": "search failed: boom"}],
+        }
+        request = self.factory.get("/api/logs/", {"modules": "cam:camera", "filter": "error"})
+        request.session = {}
+        data = json.loads(views.api_all_logs(request).content)
+        self.assertEqual(data, {"lines": [], "unreachable_hosts": [{"name": "cam", "error": "search failed: boom"}]})
 
 
 # ── Running module versions API ─────────────────────────────────────────────────
