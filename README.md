@@ -376,6 +376,23 @@ session/CSRF check, so the caller can invoke the API without a login session. Gi
 caller its own named entry so it can be revoked or rotated independently. Tokens are
 plain pre-shared strings — use long random values and keep them secret.
 
+A caller that only needs a few modules should get a limited token:
+
+```python
+HUB_CLIENTS = [
+    {
+        "name": "handover",
+        "token": "another-secret",
+        "modules": ["camera1", "camera2"],
+        "actions": ["status", "start", "stop"],
+    },
+]
+```
+
+`actions` can be `status`, `start`, `stop` and `restart`. Without `actions` all four are allowed, without `modules`
+they are allowed for every module of this host. With either of the two, everything else is refused (403), also module
+lists, logs and configs, and the token never reaches another host through this one.
+
 The older `HUB_TOKEN` setting (a single unnamed token) still works for backwards
 compatibility, equivalent to a `HUB_CLIENTS` entry named `"default"`.
 

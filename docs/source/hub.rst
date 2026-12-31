@@ -36,6 +36,23 @@ get its own named entry so it can be revoked or rotated independently, without a
 other caller. The token is a plain pre-shared string with no other layer on top of it, so
 treat it like any other bearer credential: long, random, and secret.
 
+A caller that only needs a few modules should get a limited token::
+
+    HUB_CLIENTS = [
+        {
+            "name": "handover",
+            "token": "another-secret",
+            "modules": ["camera1", "camera2"],
+            "actions": ["status", "start", "stop"],
+        },
+    ]
+
+``actions`` can be ``status``, ``start``, ``stop`` and ``restart``. Without ``actions`` all four are
+allowed, without ``modules`` they are allowed for every module of this host. With either of the two,
+everything else is refused with a 403, also module lists, logs and configs, and the token never
+reaches another host through this one. For a deactivated module (``_camera1``) only the status can be
+read.
+
 The older ``HUB_TOKEN`` setting (a single flat token, no name) still works for backwards
 compatibility -- it's equivalent to adding ``{"name": "default", "token": HUB_TOKEN}`` to
 ``HUB_CLIENTS``. New setups should use ``HUB_CLIENTS`` directly so that every caller is
