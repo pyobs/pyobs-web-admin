@@ -88,6 +88,8 @@ HUB_TOKEN = ""
 # HUB_CLIENTS = [
 #     {"name": "hub-monets", "token": "shared-secret"},
 #     {"name": "external-script", "token": "another-secret"},
+#     # limited to some modules and actions (status, start, stop, restart)
+#     {"name": "handover", "token": "third-secret", "modules": ["camera1"], "actions": ["status", "start", "stop"]},
 # ]
 HUB_CLIENTS = []
 

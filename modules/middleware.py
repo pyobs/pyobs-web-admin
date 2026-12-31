@@ -26,6 +26,13 @@ BEARER_ALLOWED_URL_NAMES = frozenset({
     "api_logs",
     "api_all_logs",
 })
+# What the "actions" of a limited HUB_CLIENTS entry stand for, by URL name. Each one is about a single module.
+CLIENT_ACTIONS = {
+    "status": "api_status",
+    "start": "api_start",
+    "stop": "api_stop",
+    "restart": "api_restart",
+}
 # Public: tells a client whether this is a web-admin it can talk to, and how.
 PUBLIC_API_PATH = "/api/app/"
 
@@ -39,8 +46,49 @@ def _configured_clients() -> list[dict]:
     return clients
 
 
+def _is_limited(client: dict) -> bool:
+    return "modules" in client or "actions" in client
+
+
+def _refused_for_client(client: dict, request) -> str | None:
+    """Why a limited client may not do this request, None if it may.
+
+    Anything that is not clearly allowed is refused, also because of a mistake in the settings.
+    """
+    modules = client.get("modules")
+    actions = client.get("actions", list(CLIENT_ACTIONS))
+    for value in (modules, actions):
+        # a plain string would match parts of names
+        if value is not None and not isinstance(value, (list, tuple, set, frozenset)):
+            _logger.error("HUB_CLIENTS entry %r: modules and actions must be lists", client["name"])
+            return "This token is not configured correctly"
+    if actions is None or ("modules" in client and modules is None):
+        _logger.error("HUB_CLIENTS entry %r: modules and actions must be lists", client["name"])
+        return "This token is not configured correctly"
+
+    # the names are only known for this host, another one can have a module with the same name
+    if request.GET.get("host", "localhost") != "localhost":
+        return "This token is only valid for modules on this host"
+    try:
+        match = resolve(request.path_info)
+    except Resolver404:
+        return "Not available with this token"
+    action = next((a for a, url_name in CLIENT_ACTIONS.items() if url_name == match.url_name), None)
+    if action is None or action not in actions:
+        return "Not available with this token"
+    if modules is not None:
+        name = match.kwargs["name"]
+        # a deactivated module has a "_" in front, asking for its status is fine
+        if name not in modules and not (action == "status" and name.removeprefix("_") in modules):
+            return "This token is not valid for this module"
+    return None
+
+
 class HubTokenMiddleware:
-    """Runs before CsrfViewMiddleware — marks hub-authenticated requests so CSRF is skipped."""
+    """Runs before CsrfViewMiddleware — marks hub-authenticated requests so CSRF is skipped.
+
+    A client with "modules" or "actions" in its HUB_CLIENTS entry is limited to them, everything else is a 403.
+    """
 
     def __init__(self, get_response):
         self.get_response = get_response
@@ -50,6 +98,16 @@ class HubTokenMiddleware:
         if token:
             for client in _configured_clients():
                 if hmac.compare_digest(token, client["token"]):
+                    if _is_limited(client):
+                        refused = _refused_for_client(client, request)
+                        if refused is not None:
+                            _logger.warning(
+                                "Refused %s %s for client %s: %s",
+                                request.method, request.path_info, client["name"], refused,
+                            )
+                            return _json_error(refused, 403)
+                        # never the active host of a session
+                        request._host_name = "localhost"
                     request._dont_enforce_csrf_checks = True
                     request._hub_authenticated = True
                     request._hub_client = client["name"]
