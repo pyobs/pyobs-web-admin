@@ -9,6 +9,11 @@ Entries for releases before this file existed were generated from commit subject
 
 ## [Unreleased]
 
+### Fixed
+
+- Open redirect: `next` is only followed after login and when switching hosts if it stays on the same host. Before, a
+  prepared link could send users to another site.
+
 ## [2.11.0] - 2026-12-24
 
 ### Added
