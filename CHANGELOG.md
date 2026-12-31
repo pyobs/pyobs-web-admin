@@ -9,6 +9,8 @@ Entries for releases before this file existed were generated from commit subject
 
 ## [Unreleased]
 
+## [2.12.0] - 2026-12-31
+
 ### Added
 
 - Tokens in `HUB_CLIENTS` can be limited to some modules (`modules`) and actions (`actions`: `status`, `start`, `stop`,
