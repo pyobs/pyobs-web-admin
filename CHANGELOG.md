@@ -9,6 +9,13 @@ Entries for releases before this file existed were generated from commit subject
 
 ## [Unreleased]
 
+## [2.12.2] - 2027-01-01
+
+### Fixed
+
+- Logs from a large journal were still slow on a host that logs little: if the newest 300 lines went back more than a week, all journal files were read. Now
+  the oldest of these lines says which files are needed.
+
 ## [2.12.1] - 2027-01-01
 
 ### Fixed
