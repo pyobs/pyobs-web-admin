@@ -9,6 +9,11 @@ Entries for releases before this file existed were generated from commit subject
 
 ## [Unreleased]
 
+### Fixed
+
+- `GET /api/modules/classes/` sent no interfaces if their lookup took more than 8 s, e.g. from a hard disk after a quiet time. Now it goes on in the
+  background, and the last result is used until then.
+
 ## [2.13.0] - 2027-01-01
 
 ### Added

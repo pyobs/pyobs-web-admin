@@ -396,6 +396,16 @@ class GetClassInterfacesTests(unittest.TestCase):
         patcher = patch("modules.services.subprocess.run")
         self.run_mock = patcher.start()
         self.addCleanup(patcher.stop)
+        self.addCleanup(self._finish)
+
+    def _finish(self):
+        """Waits for a lookup in the background."""
+        if services._interfaces_thread is not None:
+            services._interfaces_thread.join(10)
+
+    def _expire(self):
+        for name, (_, interfaces) in services._interfaces_cache.items():
+            services._interfaces_cache[name] = (0, interfaces)
 
     def _reply(self, interfaces, before="", stderr=""):
         stdout = f"{before}\n{services._INTERFACES_MARKER}{json.dumps(interfaces)}\n"
@@ -440,18 +450,90 @@ class GetClassInterfacesTests(unittest.TestCase):
         later = time.time() + services._INTERFACES_FAILED_CACHE_TTL + 1
         self._reply({"a.Broken": ["IRoof"]})
         with patch("modules.services.time.time", return_value=later):
+            services.get_class_interfaces(["a.B", "a.Broken"])
+            self._finish()
             self.assertEqual(
                 services.get_class_interfaces(["a.B", "a.Broken"]), {"a.B": ["ICamera"], "a.Broken": ["IRoof"]}
             )
         self.assertEqual(self.run_mock.call_args[0][0][3:], ["a.Broken"])
 
+    def _block_lookup(self):
+        """Makes the next lookups hang until the returned event is set."""
+        release = threading.Event()
+        self.addCleanup(release.set)
+        reply = self.run_mock.return_value
+
+        def run(*args, **kwargs):
+            release.wait(10)
+            return reply
+
+        self.run_mock.side_effect = run
+        return release
+
+    def test_slow_first_lookup_goes_on_in_the_background(self):
+        self._reply({"a.B": ["ICamera"]})
+        release = self._block_lookup()
+        with patch("modules.services._INTERFACES_WAIT", 0.05):
+            self.assertEqual(services.get_class_interfaces(["a.B"]), {})
+            self.assertEqual(services.get_class_interfaces(["a.B"]), {})
+        release.set()
+        self._finish()
+        self.assertEqual(services.get_class_interfaces(["a.B"]), {"a.B": ["ICamera"]})
+        self.run_mock.assert_called_once()
+
+    def test_old_result_is_used_without_waiting_while_it_is_refreshed(self):
+        self._reply({"a.B": ["ICamera"]})
+        services.get_class_interfaces(["a.B"])
+        self._expire()
+        self._reply({"a.B": ["ICamera", "IGain"]})
+        release = self._block_lookup()
+        self.assertEqual(services.get_class_interfaces(["a.B"]), {"a.B": ["ICamera"]})
+        self.assertTrue(services._interfaces_thread.is_alive())
+        release.set()
+        self._finish()
+        self.assertEqual(services.get_class_interfaces(["a.B"]), {"a.B": ["ICamera", "IGain"]})
+
+    def test_old_result_survives_a_failed_lookup_but_not_a_failed_import(self):
+        self._reply({"a.B": ["ICamera"]})
+        services.get_class_interfaces(["a.B"])
+        self._expire()
+        self.run_mock.side_effect = subprocess.TimeoutExpired("python", 60)
+        with self.assertLogs("modules.services", "WARNING"):
+            services.get_class_interfaces(["a.B"])
+            self._finish()
+        self.assertEqual(services.get_class_interfaces(["a.B"]), {"a.B": ["ICamera"]})
+        self._expire()
+        self.run_mock.side_effect = None
+        self._reply({"a.B": None})
+        with self.assertLogs("modules.services", "WARNING"):
+            services.get_class_interfaces(["a.B"])
+            self._finish()
+        self.assertEqual(services.get_class_interfaces(["a.B"]), {})
+
+    def test_new_class_is_looked_up_after_a_running_lookup(self):
+        self.run_mock.side_effect = lambda args, **kwargs: MagicMock(
+            stdout=services._INTERFACES_MARKER + json.dumps({c: ["ICamera"] for c in args[3:]}), stderr=""
+        )
+        release = threading.Event()
+        self.addCleanup(release.set)
+        with patch("modules.services._interfaces_thread", threading.Thread(target=release.wait, args=(10,))):
+            services._interfaces_thread.start()
+            threading.Timer(0.1, release.set).start()
+            self.assertEqual(services.get_class_interfaces(["a.New"]), {"a.New": ["ICamera"]})
+
+    def test_unexpected_error_is_not_retried_at_once(self):
+        self.run_mock.side_effect = RuntimeError("boom")
+        with self.assertLogs("modules.services", "ERROR"):
+            self.assertEqual(services.get_class_interfaces(["a.B"]), {})
+        self.run_mock.assert_called_once()
+
     def test_no_classes_does_not_shell_out(self):
         self.assertEqual(services.get_class_interfaces([]), {})
         self.run_mock.assert_not_called()
 
-    def test_timeout_is_shorter_than_the_hubs(self):
+    def test_wait_is_shorter_than_the_hubs_timeout(self):
         timeout = inspect.signature(proxy.call).parameters["timeout"].default
-        self.assertLess(services._INTERFACES_TIMEOUT, timeout)
+        self.assertLess(services._INTERFACES_WAIT, timeout)
 
     @patch("modules.services.get_class_interfaces", return_value={"a.B": ["ICamera"]})
     @patch("modules.services.build_module_classes", return_value={"cam1": "a.B", "odd": "a.Broken"})
