@@ -9,6 +9,12 @@ Entries for releases before this file existed were generated from commit subject
 
 ## [Unreleased]
 
+### Fixed
+
+- Logs from a large journal on a hard disk took more than 30 s when it wasn't in memory, and then failed with an error 500: `journalctl` looks into every
+  journal file, also for the newest lines. Now only the newest files are read, and older ones if there aren't enough lines in them. A search without a
+  start date still reads all of them.
+
 ## [2.12.0] - 2026-12-31
 
 ### Added
