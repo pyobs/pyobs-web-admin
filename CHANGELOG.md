@@ -9,6 +9,8 @@ Entries for releases before this file existed were generated from commit subject
 
 ## [Unreleased]
 
+## [2.12.1] - 2027-01-01
+
 ### Fixed
 
 - Logs from a large journal on a hard disk took more than 30 s when it wasn't in memory, and then failed with an error 500: `journalctl` looks into every
