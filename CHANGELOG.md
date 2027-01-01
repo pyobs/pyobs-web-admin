@@ -9,6 +9,8 @@ Entries for releases before this file existed were generated from commit subject
 
 ## [Unreleased]
 
+## [2.12.3] - 2027-01-01
+
 ### Fixed
 
 - Open redirect: `next` is only followed after login and when switching hosts if it stays on the same host. Before, a
