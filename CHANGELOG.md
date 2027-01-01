@@ -9,6 +9,10 @@ Entries for releases before this file existed were generated from commit subject
 
 ## [Unreleased]
 
+### Added
+
+- `GET /api/modules/classes/` sends the interfaces of each module, looked up in the pyobs environment
+
 ## [2.12.3] - 2027-01-01
 
 ### Fixed

@@ -2,6 +2,7 @@ import fcntl
 import hashlib
 import io
 import json
+import logging
 import os
 import re
 import shlex
@@ -10,6 +11,7 @@ import subprocess
 import sys
 import time
 from collections import deque
+from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -24,6 +26,8 @@ from ruamel.yaml import YAML as _RuamelYAML
 
 from modules import control, systemd_mode
 from modules.pyobs_config import pre_process_yaml
+
+_logger = logging.getLogger(__name__)
 
 _LOG_LEVEL_RE = re.compile(r'\[(DEBUG|INFO|WARNING|ERROR|CRITICAL)\]')
 
@@ -2978,10 +2982,8 @@ def get_module_class(name: str) -> str | None:
 
 def build_module_classes() -> dict[str, str]:
     """Maps every local module name to its configured class: (e.g.
-    "pyobs.modules.camera.BaseCamera") -- feeds api/modules/classes/ (issue #65), which lets
-    an external caller (e.g. pyobs-portal) filter modules by interface on its own
-    side, using its own pyobs-core install, without this app importing pyobs.interfaces or
-    the module's actual class itself.
+    "pyobs.modules.camera.BaseCamera") -- feeds api/modules/classes/ (issue #65), together
+    with the interfaces of each class from get_class_interfaces().
 
     A module whose config can't be resolved, or that has no top-level "class:" key, is
     simply omitted -- not included with a None/error value -- since the caller only cares
@@ -2993,6 +2995,93 @@ def build_module_classes() -> dict[str, str]:
         if cls:
             result[name] = cls
     return result
+
+
+# Run by pyobs's own python (_python_exec). Reports null for a class that can't be imported. An import may print
+# something itself, so the result is on a line of its own, behind a marker.
+_INTERFACES_MARKER = "pyobs-web-admin-interfaces:"
+_INTERFACES_SCRIPT = f"""
+import inspect, json, sys
+from pyobs.interfaces.interface import registered_interfaces
+from pyobs.object import get_class_from_string
+
+result = {{}}
+for name in sys.argv[1:]:
+    try:
+        cls = get_class_from_string(name)
+    except (Exception, SystemExit) as e:
+        print(f"{{name}}: {{e!r}}", file=sys.stderr)
+        cls = None
+    if inspect.isclass(cls):
+        result[name] = sorted(n for n, i in registered_interfaces().items() if issubclass(cls, i))
+    else:
+        result[name] = None
+print("\\n{_INTERFACES_MARKER}" + json.dumps(result), flush=True)
+"""
+
+# Shorter than proxy.call's timeout: a hub would otherwise report this host as unreachable and lose its modules.
+_INTERFACES_TIMEOUT = 8  # seconds
+_INTERFACES_CACHE_TTL = 600  # seconds
+_INTERFACES_FAILED_CACHE_TTL = 60  # seconds
+_interfaces_cache: dict[str, tuple[float, list[str] | None]] = {}
+
+
+def _lookup_class_interfaces(classes: list[str]) -> dict[str, list[str] | None]:
+    """The interfaces of each class, None for one that can't be imported. Empty if the lookup itself failed."""
+    try:
+        result = subprocess.run(
+            [_python_exec(), "-c", _INTERFACES_SCRIPT, *classes],
+            # not web-admin's own directory, which "-c" would put on the import path
+            cwd="/",
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=_INTERFACES_TIMEOUT,
+        )
+    except (subprocess.TimeoutExpired, OSError) as e:
+        _logger.warning("Could not look up the interfaces of the module classes: %s", e)
+        return {}
+    for line in reversed(result.stdout.splitlines()):
+        if line.startswith(_INTERFACES_MARKER):
+            interfaces = json.loads(line.removeprefix(_INTERFACES_MARKER))
+            failed = sorted(name for name, i in interfaces.items() if i is None)
+            if failed:
+                _logger.warning("Could not import %s: %s", ", ".join(failed), result.stderr.strip()[-2000:])
+            return interfaces
+    _logger.warning("Could not look up the interfaces of the module classes: %s", result.stderr.strip()[-2000:])
+    return {}
+
+
+def get_class_interfaces(classes: Iterable[str]) -> dict[str, list[str]]:
+    """Names of the pyobs interfaces that each class implements, found by importing it in pyobs's own environment
+    (_python_exec), since this app doesn't depend on pyobs-core or on any driver package. A class that can't be
+    imported there is omitted, which is not the same as an empty list.
+
+    Cached per worker process, because the imports take a second or more: after a package update the result can lag
+    by _INTERFACES_CACHE_TTL. Failures are kept for the shorter _INTERFACES_FAILED_CACHE_TTL.
+    """
+    classes = sorted(set(classes))
+    now = time.time()
+    missing = [c for c in classes if c not in _interfaces_cache or _interfaces_cache[c][0] <= now]
+    if missing:
+        found = _lookup_class_interfaces(missing)
+        now = time.time()
+        for c in missing:
+            interfaces = found.get(c)
+            ttl = _INTERFACES_FAILED_CACHE_TTL if interfaces is None else _INTERFACES_CACHE_TTL
+            _interfaces_cache[c] = (now + ttl, interfaces)
+    return {c: i for c in classes if (i := _interfaces_cache[c][1]) is not None}
+
+
+def build_module_class_entries() -> dict[str, dict[str, Any]]:
+    """Maps every local module name to {"class": ..., "interfaces": [...]}, without "interfaces" if they are unknown."""
+    classes = build_module_classes()
+    interfaces = get_class_interfaces(classes.values())
+    return {
+        name: {"class": cls, "interfaces": interfaces[cls]} if cls in interfaces else {"class": cls}
+        for name, cls in classes.items()
+    }
 
 
 def get_resolved_comm(name: str) -> tuple[str | None, str | None, str | None]:
@@ -3389,21 +3478,20 @@ def build_acl_matrix() -> dict:
     return {"targets": rows, "callers": caller_names}
 
 
-def merge_module_classes(per_host: list[tuple[str, dict[str, str]]]) -> list[dict[str, str]]:
-    """Combines each host's build_module_classes()-shaped result (a flat {name: class} dict)
-    into one fleet-wide list, tagged by host -- see module-classes-fleet-aggregation.md.
-    per_host is a list of (host_name, classes) pairs, e.g. [("localhost",
-    build_module_classes()), ("MONETS", <that host's own dict, fetched via the hub proxy>),
-    ...].
+def merge_module_classes(per_host: list[tuple[str, dict[str, dict[str, Any]]]]) -> list[dict[str, Any]]:
+    """Combines each host's build_module_class_entries()-shaped result into one fleet-wide
+    list, tagged by host -- see module-classes-fleet-aggregation.md. per_host is a list of
+    (host_name, entries) pairs, e.g. [("localhost", build_module_class_entries()), ("MONETS",
+    <that host's own dict, fetched via the hub proxy>), ...].
 
     No collision arbitration: a same-named module on two hosts becomes two distinct rows,
     disambiguated by host, rather than one overwriting the other -- the same choice
     merge_acl_matrices makes for ACL rows.
     """
     return [
-        {"name": name, "class": cls, "host": host_name}
-        for host_name, classes in per_host
-        for name, cls in classes.items()
+        {"name": name, **entry, "host": host_name}
+        for host_name, entries in per_host
+        for name, entry in entries.items()
     ]
 
 
