@@ -13,6 +13,7 @@ Entries for releases before this file existed were generated from commit subject
 
 - Open redirect: `next` is only followed after login and when switching hosts if it stays on the same host. Before, a
   prepared link could send users to another site.
+- The same for the Keycloak login, needs pyobs-auth 2.4.0.
 
 ## [2.11.0] - 2026-12-24
 
