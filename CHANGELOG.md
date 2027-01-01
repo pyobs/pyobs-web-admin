@@ -9,6 +9,8 @@ Entries for releases before this file existed were generated from commit subject
 
 ## [Unreleased]
 
+## [2.13.1] - 2027-01-01
+
 ### Fixed
 
 - `GET /api/modules/classes/` sent no interfaces if their lookup took more than 8 s, e.g. from a hard disk after a quiet time. Now it goes on in the
