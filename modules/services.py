@@ -9,6 +9,7 @@ import shlex
 import signal
 import subprocess
 import sys
+import threading
 import time
 from collections import deque
 from collections.abc import Iterable
@@ -3019,11 +3020,17 @@ for name in sys.argv[1:]:
 print("\\n{_INTERFACES_MARKER}" + json.dumps(result), flush=True)
 """
 
-# Shorter than proxy.call's timeout: a hub would otherwise report this host as unreachable and lose its modules.
-_INTERFACES_TIMEOUT = 8  # seconds
+# Long, because the imports can take a while from a hard disk if the files aren't in memory.
+_INTERFACES_TIMEOUT = 60  # seconds
+# How long a request waits for it. Shorter than proxy.call's timeout: a hub would otherwise report this host as
+# unreachable and lose its modules.
+_INTERFACES_WAIT = 8  # seconds
 _INTERFACES_CACHE_TTL = 600  # seconds
 _INTERFACES_FAILED_CACHE_TTL = 60  # seconds
+# by class: when to look it up again, and its interfaces (None if unknown)
 _interfaces_cache: dict[str, tuple[float, list[str] | None]] = {}
+_interfaces_lock = threading.Lock()
+_interfaces_thread: threading.Thread | None = None
 
 
 def _lookup_class_interfaces(classes: list[str]) -> dict[str, list[str] | None]:
@@ -3039,7 +3046,10 @@ def _lookup_class_interfaces(classes: list[str]) -> dict[str, list[str] | None]:
             errors="replace",
             timeout=_INTERFACES_TIMEOUT,
         )
-    except (subprocess.TimeoutExpired, OSError) as e:
+    except subprocess.TimeoutExpired:
+        _logger.warning("Could not look up the interfaces of the module classes in %d s.", _INTERFACES_TIMEOUT)
+        return {}
+    except OSError as e:
         _logger.warning("Could not look up the interfaces of the module classes: %s", e)
         return {}
     for line in reversed(result.stdout.splitlines()):
@@ -3053,25 +3063,47 @@ def _lookup_class_interfaces(classes: list[str]) -> dict[str, list[str] | None]:
     return {}
 
 
+def _update_interfaces_cache(classes: list[str]) -> None:
+    """Looks up the classes and caches the result. If the lookup itself fails, what was known before is kept."""
+    try:
+        found = _lookup_class_interfaces(classes)
+    except Exception:
+        _logger.exception("Could not look up the interfaces of the module classes.")
+        found = {}
+    now = time.time()
+    for c in classes:
+        interfaces = found[c] if c in found else _interfaces_cache.get(c, (0, None))[1]
+        ttl = _INTERFACES_CACHE_TTL if found.get(c) is not None else _INTERFACES_FAILED_CACHE_TTL
+        _interfaces_cache[c] = (now + ttl, interfaces)
+
+
 def get_class_interfaces(classes: Iterable[str]) -> dict[str, list[str]]:
     """Names of the pyobs interfaces that each class implements, found by importing it in pyobs's own environment
     (_python_exec), since this app doesn't depend on pyobs-core or on any driver package. A class that can't be
     imported there is omitted, which is not the same as an empty list.
 
-    Cached per worker process, because the imports take a second or more: after a package update the result can lag
-    by _INTERFACES_CACHE_TTL. Failures are kept for the shorter _INTERFACES_FAILED_CACHE_TTL.
+    The imports take seconds, so they run in a background thread, one at a time, and the result is cached per worker
+    process. Only a class that was never looked up before is waited for, at most _INTERFACES_WAIT, and omitted if that
+    isn't enough. For all others, the last result is returned while it is refreshed, which is due after
+    _INTERFACES_CACHE_TTL (so it can lag behind a package update) or _INTERFACES_FAILED_CACHE_TTL.
     """
-    classes = sorted(set(classes))
-    now = time.time()
-    missing = [c for c in classes if c not in _interfaces_cache or _interfaces_cache[c][0] <= now]
-    if missing:
-        found = _lookup_class_interfaces(missing)
-        now = time.time()
-        for c in missing:
-            interfaces = found.get(c)
-            ttl = _INTERFACES_FAILED_CACHE_TTL if interfaces is None else _INTERFACES_CACHE_TTL
-            _interfaces_cache[c] = (now + ttl, interfaces)
-    return {c: i for c in classes if (i := _interfaces_cache[c][1]) is not None}
+    global _interfaces_thread
+    names = sorted(set(classes))
+    deadline = time.monotonic() + _INTERFACES_WAIT
+    while True:
+        with _interfaces_lock:
+            now = time.time()
+            due = [c for c in names if c not in _interfaces_cache or _interfaces_cache[c][0] <= now]
+            if due and (_interfaces_thread is None or not _interfaces_thread.is_alive()):
+                _interfaces_thread = threading.Thread(target=_update_interfaces_cache, args=(due,), daemon=True)
+                _interfaces_thread.start()
+            thread = _interfaces_thread
+        remaining = deadline - time.monotonic()
+        if thread is None or remaining <= 0 or all(c in _interfaces_cache for c in names):
+            break
+        thread.join(remaining)
+    known = {c: _interfaces_cache[c][1] for c in names if c in _interfaces_cache}
+    return {c: interfaces for c, interfaces in known.items() if interfaces is not None}
 
 
 def build_module_class_entries() -> dict[str, dict[str, Any]]:
