@@ -1,5 +1,6 @@
 import fcntl
 import hashlib
+import inspect
 import json
 import os
 import re
@@ -26,7 +27,7 @@ from django.test import RequestFactory, override_settings
 from django.test import TestCase as DjangoTestCase
 from packaging.version import Version
 
-from modules import context_processors, ejabberd, services, systemd_mode, views
+from modules import context_processors, ejabberd, proxy, services, systemd_mode, views
 from modules.middleware import HubTokenMiddleware
 from modules.pyobs_config import include_parts, pre_process_yaml, reload_anchors
 from modules.views import _tag_host
@@ -355,8 +356,8 @@ class BuildModuleClassesTests(unittest.TestCase):
 class MergeModuleClassesTests(unittest.TestCase):
     def test_tags_rows_with_their_host(self):
         merged = services.merge_module_classes([
-            ("localhost", {"cam1": "pyobs.modules.camera.BaseCamera"}),
-            ("MONETS", {"telescope": "pyobs.modules.telescope.BaseTelescope"}),
+            ("localhost", {"cam1": {"class": "pyobs.modules.camera.BaseCamera"}}),
+            ("MONETS", {"telescope": {"class": "pyobs.modules.telescope.BaseTelescope"}}),
         ])
         self.assertIn({"name": "cam1", "class": "pyobs.modules.camera.BaseCamera", "host": "localhost"}, merged)
         self.assertIn(
@@ -367,8 +368,8 @@ class MergeModuleClassesTests(unittest.TestCase):
         """No collision arbitration -- disambiguated by host, same choice merge_acl_matrices
         makes for ACL rows, rather than one host's entry silently overwriting the other's."""
         merged = services.merge_module_classes([
-            ("localhost", {"cam1": "pyobs.modules.camera.BaseCamera"}),
-            ("MONETS", {"cam1": "pyobs.modules.camera.Sbig"}),
+            ("localhost", {"cam1": {"class": "pyobs.modules.camera.BaseCamera"}}),
+            ("MONETS", {"cam1": {"class": "pyobs.modules.camera.Sbig"}}),
         ])
         self.assertEqual(len(merged), 2)
         self.assertIn({"name": "cam1", "class": "pyobs.modules.camera.BaseCamera", "host": "localhost"}, merged)
@@ -378,8 +379,123 @@ class MergeModuleClassesTests(unittest.TestCase):
         self.assertEqual(services.merge_module_classes([]), [])
 
     def test_host_with_no_modules_contributes_nothing(self):
-        merged = services.merge_module_classes([("localhost", {}), ("MONETS", {"cam1": "pyobs.modules.camera.Sbig"})])
+        merged = services.merge_module_classes([("localhost", {}), ("MONETS", {"cam1": {"class": "pyobs.modules.camera.Sbig"}})])
         self.assertEqual(merged, [{"name": "cam1", "class": "pyobs.modules.camera.Sbig", "host": "MONETS"}])
+
+    def test_keeps_interfaces(self):
+        merged = services.merge_module_classes([("MONETS", {"cam1": {"class": "a.B", "interfaces": ["ICamera"]}})])
+        self.assertEqual(merged, [{"name": "cam1", "class": "a.B", "interfaces": ["ICamera"], "host": "MONETS"}])
+
+
+# ── services.get_class_interfaces / build_module_class_entries ──────────────────
+
+class GetClassInterfacesTests(unittest.TestCase):
+    def setUp(self):
+        services._interfaces_cache.clear()
+        self.addCleanup(services._interfaces_cache.clear)
+        patcher = patch("modules.services.subprocess.run")
+        self.run_mock = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _reply(self, interfaces, before="", stderr=""):
+        stdout = f"{before}\n{services._INTERFACES_MARKER}{json.dumps(interfaces)}\n"
+        self.run_mock.return_value = MagicMock(returncode=0, stdout=stdout, stderr=stderr)
+
+    def test_returns_interfaces_and_ignores_other_output(self):
+        self._reply({"a.B": ["ICamera"], "a.C": []}, before="driver says hello")
+        self.assertEqual(services.get_class_interfaces(["a.B", "a.C", "a.B"]), {"a.B": ["ICamera"], "a.C": []})
+        self.assertEqual(self.run_mock.call_args[0][0][-2:], ["a.B", "a.C"])
+
+    def test_class_that_cannot_be_imported_is_omitted_and_logged(self):
+        self._reply({"a.B": ["ICamera"], "a.Broken": None}, stderr="a.Broken: ImportError")
+        with self.assertLogs("modules.services", "WARNING") as logs:
+            self.assertEqual(services.get_class_interfaces(["a.B", "a.Broken"]), {"a.B": ["ICamera"]})
+        self.assertIn("a.Broken", logs.output[0])
+
+    def test_failed_lookup_returns_nothing(self):
+        for failure in (subprocess.TimeoutExpired("python", 8), FileNotFoundError("python")):
+            services._interfaces_cache.clear()
+            self.run_mock.side_effect = failure
+            with self.assertLogs("modules.services", "WARNING"):
+                self.assertEqual(services.get_class_interfaces(["a.B"]), {})
+
+    def test_environment_without_pyobs_returns_nothing(self):
+        self.run_mock.return_value = MagicMock(returncode=1, stdout="", stderr="No module named 'pyobs'")
+        with self.assertLogs("modules.services", "WARNING"):
+            self.assertEqual(services.get_class_interfaces(["a.B"]), {})
+
+    def test_only_looks_up_classes_that_are_not_cached(self):
+        self._reply({"a.B": ["ICamera"]})
+        services.get_class_interfaces(["a.B"])
+        self._reply({"a.C": ["IRoof"]})
+        self.assertEqual(services.get_class_interfaces(["a.B", "a.C"]), {"a.B": ["ICamera"], "a.C": ["IRoof"]})
+        self.assertEqual(self.run_mock.call_args[0][0][3:], ["a.C"])
+        services.get_class_interfaces(["a.B", "a.C"])
+        self.assertEqual(self.run_mock.call_count, 2)
+
+    def test_failure_is_retried_sooner_than_success(self):
+        self._reply({"a.B": ["ICamera"], "a.Broken": None})
+        with self.assertLogs("modules.services", "WARNING"):
+            services.get_class_interfaces(["a.B", "a.Broken"])
+        later = time.time() + services._INTERFACES_FAILED_CACHE_TTL + 1
+        self._reply({"a.Broken": ["IRoof"]})
+        with patch("modules.services.time.time", return_value=later):
+            self.assertEqual(
+                services.get_class_interfaces(["a.B", "a.Broken"]), {"a.B": ["ICamera"], "a.Broken": ["IRoof"]}
+            )
+        self.assertEqual(self.run_mock.call_args[0][0][3:], ["a.Broken"])
+
+    def test_no_classes_does_not_shell_out(self):
+        self.assertEqual(services.get_class_interfaces([]), {})
+        self.run_mock.assert_not_called()
+
+    def test_timeout_is_shorter_than_the_hubs(self):
+        timeout = inspect.signature(proxy.call).parameters["timeout"].default
+        self.assertLess(services._INTERFACES_TIMEOUT, timeout)
+
+    @patch("modules.services.get_class_interfaces", return_value={"a.B": ["ICamera"]})
+    @patch("modules.services.build_module_classes", return_value={"cam1": "a.B", "odd": "a.Broken"})
+    def test_entries_leave_out_unknown_interfaces(self, _classes, _interfaces):
+        self.assertEqual(
+            services.build_module_class_entries(),
+            {"cam1": {"class": "a.B", "interfaces": ["ICamera"]}, "odd": {"class": "a.Broken"}},
+        )
+
+
+class InterfacesScriptTests(unittest.TestCase):
+    """Runs the real script against a minimal stand-in for pyobs-core, which this app doesn't have."""
+
+    def test_script(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "pyobs" / "interfaces").mkdir(parents=True)
+            (Path(tmp) / "pyobs" / "__init__.py").write_text("")
+            (Path(tmp) / "pyobs" / "interfaces" / "__init__.py").write_text("")
+            (Path(tmp) / "pyobs" / "interfaces" / "interface.py").write_text(
+                "class ICamera: pass\nclass IRoof: pass\n"
+                "def registered_interfaces(): return {'ICamera': ICamera, 'IRoof': IRoof}\n"
+            )
+            (Path(tmp) / "pyobs" / "object.py").write_text(
+                "import importlib\n"
+                "def get_class_from_string(name):\n"
+                "    module, cls = name.rsplit('.', 1)\n"
+                "    return getattr(importlib.import_module(module), cls)\n"
+            )
+            (Path(tmp) / "driver.py").write_text(
+                "from pyobs.interfaces.interface import ICamera\nprint('hello', end='')\n"
+                "class Camera(ICamera): pass\ndef function(): pass\n"
+            )
+            (Path(tmp) / "exits.py").write_text("raise SystemExit(1)\n")
+            with (
+                patch.dict(os.environ, {"PYTHONPATH": tmp}),
+                patch("modules.services._python_exec", return_value=sys.executable),
+                self.assertLogs("modules.services", "WARNING"),
+            ):
+                found = services._lookup_class_interfaces(
+                    ["driver.Camera", "driver.function", "exits.X", "missing.Camera"]
+                )
+        self.assertEqual(
+            found, {"driver.Camera": ["ICamera"], "driver.function": None, "exits.X": None, "missing.Camera": None}
+        )
 
 
 # ── services.get_comm_user ────────────────────────────────────────────────────
@@ -3988,9 +4104,36 @@ class ApiModuleClassesTests(unittest.TestCase):
     def setUp(self):
         self.factory = RequestFactory()
         self.hosts = [{"name": "MONETS", "url": "http://monets", "token": "tok"}]
+        patcher = patch("modules.services.get_class_interfaces", return_value={})
+        self.mock_interfaces = patcher.start()
+        self.addCleanup(patcher.stop)
 
     def _request(self):
         return self.factory.get("/api/modules/classes/")
+
+    @override_settings(HUB_HOSTS=[{"name": "MONETS", "url": "http://monets", "token": "tok"}])
+    @patch("modules.proxy.call")
+    @patch("modules.services.build_module_classes")
+    def test_interfaces_are_passed_on_from_all_hosts(self, mock_build, mock_call):
+        """"old" runs a web-admin that doesn't send interfaces: the field stays missing, for the caller to notice."""
+        mock_build.return_value = {"cam1": "a.B"}
+        self.mock_interfaces.return_value = {"a.B": ["ICamera"]}
+        mock_call.return_value = {
+            "modules": [
+                {"name": "roof", "class": "a.Roof", "interfaces": ["IRoof"], "host": "localhost"},
+                {"name": "tel", "class": "a.Tel", "host": "old"},
+            ],
+            "unreachable_hosts": [],
+        }
+        data = json.loads(views.api_module_classes(self._request()).content)
+        self.assertCountEqual(
+            data["modules"],
+            [
+                {"name": "cam1", "class": "a.B", "interfaces": ["ICamera"], "host": "localhost"},
+                {"name": "roof", "class": "a.Roof", "interfaces": ["IRoof"], "host": "MONETS"},
+                {"name": "tel", "class": "a.Tel", "host": "old"},
+            ],
+        )
 
     @override_settings(HUB_HOSTS=[])
     @patch("modules.services.build_module_classes")

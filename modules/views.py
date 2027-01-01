@@ -1033,19 +1033,20 @@ def api_module_classes(request):
     this endpoint exists to eliminate. Authenticated via the existing HUB_CLIENTS
     shared-secret mechanism (modules/middleware.py's HubTokenMiddleware), not a new auth
     scheme. Lets the caller (e.g. pyobs-portal) filter modules by interface (ICamera,
-    ITelescope, ...) on its own side, using its own pyobs-core install -- this app never
-    imports pyobs.interfaces or the module's actual class to answer this.
+    ITelescope, ...): each host looks up the interfaces of its own classes in its pyobs
+    environment (services.get_class_interfaces). "interfaces" is missing if the class can't be
+    imported there, or if the host runs a web-admin that doesn't send it yet.
 
     Response shape (breaking change from the old flat {module_name: class} dict -- see
     module-classes-fleet-aggregation.md):
-        {"modules": [{"name": ..., "class": ..., "host": ...}, ...],
+        {"modules": [{"name": ..., "class": ..., "interfaces": [...], "host": ...}, ...],
          "unreachable_hosts": [{"name": ..., "error": ...}, ...]}
     """
-    per_host: list[tuple[str, dict[str, str]]] = []
+    per_host: list[tuple[str, dict[str, dict]]] = []
     unreachable: list[dict] = []
     for host_name in ["localhost"] + [h["name"] for h in getattr(settings, "HUB_HOSTS", [])]:
         if host_name == "localhost":
-            per_host.append((host_name, services.build_module_classes()))
+            per_host.append((host_name, services.build_module_class_entries()))
             continue
         host_cfg = proxy.get_host_config(host_name)
         if not host_cfg:
@@ -1062,11 +1063,11 @@ def api_module_classes(request):
             unreachable.append({"name": host_name, "error": "unexpected response shape (host not upgraded?)"})
             continue
         unreachable.extend(data.get("unreachable_hosts", []))
-        by_host: dict[str, dict[str, str]] = {}
+        by_host: dict[str, dict[str, dict]] = {}
         for m in data["modules"]:
             inner_host = m.get("host") or "localhost"
             host = host_name if inner_host == "localhost" else inner_host
-            by_host.setdefault(host, {})[m["name"]] = m["class"]
+            by_host.setdefault(host, {})[m["name"]] = {k: m[k] for k in ("class", "interfaces") if k in m}
         per_host.extend(by_host.items())
 
     modules = services.merge_module_classes(per_host)
