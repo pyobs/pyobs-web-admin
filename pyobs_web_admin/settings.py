@@ -162,6 +162,8 @@ HUB_TOKEN = ""
 # Named tokens for external callers (a hub, a script, another service). Each caller
 # gets its own secret so it can be revoked/rotated independently of the others.
 # Each entry: {"name": "hub-monets", "token": "shared-secret"}
+# Optional: "modules" and "actions" (status, start, stop, restart) limit a token to these, e.g.
+# {"name": "handover", "token": "...", "modules": ["camera1"], "actions": ["status", "start", "stop"]}
 HUB_CLIENTS = []
 
 # pyobs paths

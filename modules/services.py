@@ -1920,6 +1920,95 @@ def _journalctl_json(args: list[str], check: bool = False) -> list[dict]:
     return entries
 
 
+_JOURNAL_ROOTS = (Path("/var/log/journal"), Path("/run/log/journal"))
+_MACHINE_ID_FILE = Path("/etc/machine-id")
+# A file may have got its last line a bit after its modification time.
+_JOURNAL_MTIME_MARGIN = timedelta(minutes=10)
+# How far back the journal files are read for the newest lines, before all of them are.
+_JOURNAL_WINDOWS = (timedelta(days=1), timedelta(days=7))
+
+
+def _journal_files_since(since: datetime) -> list[str]:
+    """journalctl's --file for every journal file written to since then. [] if that is all of them or can't be told:
+    then journalctl has to find them itself.
+
+    journalctl looks into every file of the journal, also with --since. On a hard disk, with 3.6 GB of journal that
+    aren't in memory, that took more than 40 s (MONET North, 2027-01-01), and 0.6 s with only the newest files. By time
+    and not by name: the lines of a module are in the files of the account it runs as (user-1000@...), systemd's in
+    system@...
+    """
+    oldest = (since - _JOURNAL_MTIME_MARGIN).timestamp()
+    files: list[str] = []
+    skipped = False
+    try:
+        machine_id = _MACHINE_ID_FILE.read_text().strip()
+        if not machine_id:
+            return []
+        for root in _JOURNAL_ROOTS:
+            directory = root / machine_id
+            if not directory.is_dir():
+                continue
+            for entry in os.scandir(directory):
+                # "~": not closed properly, e.g. after a power failure
+                if not entry.name.endswith((".journal", ".journal~")):
+                    continue
+                # without "@": being written to
+                if "@" in entry.name and entry.stat().st_mtime < oldest:
+                    skipped = True
+                elif os.access(entry.path, os.R_OK):
+                    files.append(f"--file={entry.path}")
+    except OSError:
+        # e.g. no access, or a file was removed just now
+        return []
+    return sorted(files) if skipped else []
+
+
+def _read_journal(args: list[str], lines: int | None = None, since: datetime | None = None, upper: datetime | None = None, check: bool = False) -> list[dict]:
+    """_journalctl_json, but from as few journal files as possible, see _journal_files_since. Same result.
+
+    `since`: what `args` has as --since. Else `lines`, what `args` has as -n, for the newest ones (before `upper`): these
+    are looked for in the newest files first. Without both, everything is read, e.g. for a search.
+    """
+    # _get_logs_journald etc. write these as UTC, whatever they are
+    since, upper = (t.replace(tzinfo=UTC) if t is not None and t.tzinfo is None else t for t in (since, upper))
+
+    def read(files: list[str]) -> list[dict] | None:
+        try:
+            return _journalctl_json([*files, *args], check=True)
+        except LogSearchError:
+            # e.g. a file was removed since. If it is something else, reading all files says so.
+            return None
+
+    if since is not None:
+        if files := _journal_files_since(since):
+            entries = read(files)
+            if entries is not None:
+                return entries
+    elif lines is not None:
+        for window in _JOURNAL_WINDOWS:
+            start = (upper or datetime.now(UTC)) - window
+            files = _journal_files_since(start)
+            if not files:
+                break
+            entries = read(files)
+            if entries is None:
+                break
+            if len(entries) < lines:
+                continue
+            # Enough lines, but where little is logged they can go back further than `start`, as a file covers weeks then. The
+            # files left out may have newer ones than these, but none that matter if last written to before the oldest.
+            oldest = datetime.fromtimestamp(min(int(e["__REALTIME_TIMESTAMP"]) for e in entries) / 1_000_000, tz=UTC)
+            needed = _journal_files_since(oldest)
+            if oldest >= start or needed == files:
+                return entries
+            if needed:
+                entries = read(needed)
+                if entries is not None:
+                    return entries
+            break
+    return _journalctl_json(args, check=check)
+
+
 def _journal_text(value: Any) -> Any:
     """Normalizes a journald JSON field value to text where the field is conceptually text.
 
@@ -2019,7 +2108,7 @@ def _get_logs_journald(
         # `lines` matches are found -- full-history search comes for free, no separate code path.
         args += ["--grep", re.escape(filter_str), "--case-sensitive=false"]
     args += ["-n", str(lines)]
-    entries = _journalctl_json(args, check=True)
+    entries = _read_journal(args, None if filter_str else lines, since, upper, check=True)
     return [_journal_entry_to_line(e) for e in entries]
 
 
@@ -2032,8 +2121,9 @@ def _get_log_stats_journald(name: str, since: datetime | None = None) -> dict:
         cutoff = max(since, datetime.now(UTC) - timedelta(hours=24))
         since_arg = f"{cutoff:%Y-%m-%d %H:%M:%S} UTC"
     else:
+        cutoff = datetime.now(UTC) - timedelta(hours=24)
         since_arg = "-24h"
-    entries = _journalctl_json([*_journal_match([name]), "--since", since_arg])
+    entries = _read_journal([*_journal_match([name]), "--since", since_arg], since=cutoff)
     for entry in entries:
         level = _JOURNALD_PRIORITY_TO_LEVEL.get(int(entry.get("PRIORITY", -1)))
         if level:
@@ -2272,7 +2362,7 @@ def _get_all_logs_journald(
         # See _get_logs_journald for why this already searches full history.
         args += ["--grep", re.escape(filter_str), "--case-sensitive=false"]
     args += ["-n", str(lines)]
-    entries = _journalctl_json(args, check=True)
+    entries = _read_journal(args, None if filter_str else lines, since, upper, check=True)
     return [_journal_entry_to_line(e) for e in entries]
 
 

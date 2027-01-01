@@ -15,6 +15,28 @@ Entries for releases before this file existed were generated from commit subject
   prepared link could send users to another site.
 - The same for the Keycloak login, needs pyobs-auth 2.4.0.
 
+## [2.12.2] - 2027-01-01
+
+### Fixed
+
+- Logs from a large journal were still slow on a host that logs little: if the newest 300 lines went back more than a week, all journal files were read. Now
+  the oldest of these lines says which files are needed.
+
+## [2.12.1] - 2027-01-01
+
+### Fixed
+
+- Logs from a large journal on a hard disk took more than 30 s when it wasn't in memory, and then failed with an error 500: `journalctl` looks into every
+  journal file, also for the newest lines. Now only the newest files are read, and older ones if there aren't enough lines in them. A search without a
+  start date still reads all of them.
+
+## [2.12.0] - 2026-12-31
+
+### Added
+
+- Tokens in `HUB_CLIENTS` can be limited to some modules (`modules`) and actions (`actions`: `status`, `start`, `stop`,
+  `restart`). Everything else is refused for them. Tokens without these keys work as before.
+
 ## [2.11.0] - 2026-12-24
 
 ### Added

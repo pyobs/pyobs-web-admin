@@ -38,6 +38,8 @@ _audit_settings = override_settings(AUDIT_LOG_FILE=os.devnull)
 
 def setUpModule():
     _audit_settings.enable()
+    # Not the journal of the computer the tests run on. Not with a patch: patch.stopall() would undo it.
+    services._JOURNAL_ROOTS = ()
 
 
 def tearDownModule():
@@ -6070,6 +6072,139 @@ class SystemdModeTests(unittest.TestCase):
         self.assertEqual(data["restarts"], 1)
         self.assertTrue(data["auto_restart"])
         self.assertFalse(data["restarting"])
+
+
+class JournalFilesTests(unittest.TestCase):
+    """Only the journal files that can have the lines are read, see services._read_journal."""
+
+    NOW = datetime.now(UTC)
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name) / "journal" / "abc"
+        self.dir.mkdir(parents=True)
+        machine_id = Path(tmp.name) / "machine-id"
+        machine_id.write_text("abc\n")
+        self.run = MagicMock(return_value=MagicMock(returncode=0, stdout="", stderr=""))
+        for p in (
+            override_settings(PYOBS_LOG_BACKEND="journald"),
+            patch.object(services, "_JOURNAL_ROOTS", (self.dir.parent, Path(tmp.name) / "missing")),
+            patch.object(services, "_MACHINE_ID_FILE", machine_id),
+            patch.object(services, "_systemd_mode", return_value=True),
+            patch.object(services, "pyobs_core_version", return_value=None),
+            patch.object(services.subprocess, "run", self.run),
+        ):
+            p.__enter__()
+            self.addCleanup(p.__exit__, None, None, None)
+        # written to for the last time so many hours ago
+        for name, hours in {
+            "system.journal": 0, "user-1000.journal": 200, "user-1000@1.journal": 5, "system@1.journal": 30,
+            "user-1000@2.journal~": 100, "user-1000@3.journal": 1000, "readme.txt": 0,
+        }.items():
+            path = self.dir / name
+            path.touch()
+            t = (self.NOW - timedelta(hours=hours)).timestamp()
+            os.utime(path, (t, t))
+
+    def _answer(self, *pages):
+        """One journalctl answer per page: how many hours ago its lines are from."""
+        self.run.side_effect = [
+            p if isinstance(p, MagicMock) else MagicMock(returncode=0, stderr="", stdout="\n".join(
+                json.dumps({"__REALTIME_TIMESTAMP": str(int((self.NOW - timedelta(hours=h)).timestamp() * 1e6)), "MESSAGE": f"{h} h"})
+                for h in p
+            )) for p in pages
+        ]
+
+    def _files(self):
+        """The files of every call, None for all of the journal."""
+        calls = [[Path(a[len("--file="):]).name for a in c.args[0] if a.startswith("--file=")] for c in self.run.call_args_list]
+        return [c or None for c in calls]
+
+    DAY = ["system.journal", "user-1000.journal", "user-1000@1.journal"]
+    WEEK = ["system.journal", "system@1.journal", "user-1000.journal", "user-1000@1.journal", "user-1000@2.journal~"]
+
+    def test_newest_lines_from_the_newest_files(self):
+        self._answer([3, 2, 1])
+        self.assertEqual(len(services.get_all_logs(["camera"], lines=3)), 3)
+        self.assertEqual(self._files(), [self.DAY])
+
+    def test_older_files_if_there_are_too_few_lines(self):
+        self._answer([2, 1], [50, 2, 1])
+        self.assertEqual(len(services.get_logs("camera", lines=3)), 3)
+        self.assertEqual(self._files(), [self.DAY, self.WEEK])
+
+    def test_all_files_at_last(self):
+        self._answer([1], [2, 1], [900, 2, 1])
+        self.assertEqual(len(services.get_logs("camera", lines=3)), 3)
+        self.assertEqual(self._files(), [self.DAY, self.WEEK, None])
+
+    def test_lines_from_before_the_window_dont_count(self):
+        """user-1000.journal goes back further than a day: a file left out may have newer lines than that."""
+        self._answer([150, 2, 1], [30, 2, 1])
+        lines = services.get_logs("camera", lines=3)
+        self.assertEqual(self._files(), [self.DAY, self.WEEK])
+        self.assertIn("30 h", lines[0])
+
+    def test_oldest_line_says_which_files_are_needed(self):
+        """Little was logged: the lines go back further than a week, but not all files are needed for that."""
+        self._answer([500, 2, 1], [90, 2, 1])
+        lines = services.get_logs("camera", lines=3)
+        self.assertEqual(self._files(), [self.DAY, self.WEEK])
+        self.assertIn("90 h", lines[0])
+
+    def test_no_second_read_if_it_would_be_the_same_files(self):
+        """The oldest line is from before the window, but no other file was written to since."""
+        self._answer([26, 2, 1])
+        self.assertEqual(len(services.get_logs("camera", lines=3)), 3)
+        self.assertEqual(self._files(), [self.DAY])
+
+    def test_all_files_if_the_oldest_line_needs_them(self):
+        self._answer([2000, 2, 1], [950, 2, 1])
+        self.assertIn("950 h", services.get_logs("camera", lines=3)[0])
+        self.assertEqual(self._files(), [self.DAY, None])
+
+    def test_page_back_looks_before_the_cursor(self):
+        self._answer([95, 94, 93])
+        services.get_logs("camera", lines=3, before=self.NOW - timedelta(hours=90))
+        self.assertEqual(self._files(), [self.WEEK])
+
+    def test_refresh_reads_only_files_since_then(self):
+        """Few or no lines are the answer then."""
+        self._answer([])
+        self.assertEqual(services.get_all_logs(["camera"], since=self.NOW - timedelta(minutes=1)), [])
+        self.assertEqual(self._files(), [["system.journal", "user-1000.journal"]])
+
+    def test_file_written_to_just_before_since_is_read(self):
+        self._answer([])
+        services.get_logs("camera", since=self.NOW - timedelta(hours=4, minutes=55))
+        self.assertEqual(self._files(), [self.DAY])
+
+    def test_time_without_zone_is_utc(self):
+        self._answer([])
+        services.get_logs("camera", since=(self.NOW - timedelta(hours=4)).replace(tzinfo=None))
+        self.assertEqual(self._files(), [["system.journal", "user-1000.journal"]])
+
+    def test_log_stats_read_the_files_of_the_last_day(self):
+        self._answer([2, 1])
+        self.assertEqual(services.get_log_stats("camera")["INFO"], 0)
+        self.assertEqual(self._files(), [self.DAY])
+
+    def test_search_reads_everything(self):
+        self._answer([1])
+        services.get_logs("camera", filter_str="x")
+        self.assertEqual(self._files(), [None])
+
+    def test_file_removed_in_between(self):
+        failed = MagicMock(returncode=1, stdout="", stderr="Failed to open files: No such file or directory")
+        self._answer(failed, [3, 2, 1])
+        self.assertEqual(len(services.get_logs("camera", lines=3)), 3)
+        self.assertEqual(self._files(), [self.DAY, None])
+
+    def test_unknown_place_of_the_journal(self):
+        with patch.object(services, "_MACHINE_ID_FILE", Path("/nonexistent")):
+            services.get_logs("camera", lines=3)
+        self.assertEqual(self._files(), [None])
 
 
 class SystemdModeLogsTests(unittest.TestCase):
