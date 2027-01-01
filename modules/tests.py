@@ -5461,9 +5461,15 @@ class SetHostNextRedirectTests(unittest.TestCase):
         self.assertEqual(response.url, "/")
 
     def test_unsafe_next_is_rejected(self):
-        response = views.set_host(self._request("https://evil.example/"), "localhost")
-        self.assertEqual(response.status_code, 302)
-        self.assertEqual(response.url, "/")
+        for next_url in ["https://evil.example/", "//evil.example/", "/\\evil.example/"]:
+            with self.subTest(next_url):
+                response = views.set_host(self._request(next_url), "localhost")
+                self.assertEqual(response.status_code, 302)
+                self.assertEqual(response.url, "/")
+
+    def test_next_keeps_its_query_string(self):
+        response = views.set_host(self._request("/logs/?q=a&level=INFO"), "localhost")
+        self.assertEqual(response.url, "/logs/?q=a&level=INFO")
 
 
 # A distinct, unlikely-to-collide username -- not "admin", since a real local_settings.py
@@ -5491,6 +5497,21 @@ class LoginViewSyncsDjangoUserTests(DjangoTestCase):
         self.assertTrue(user.is_superuser)
         self.assertTrue(user.is_active)
         self.assertTrue(user.check_password("admin"))
+
+    def test_login_only_redirects_to_local_targets(self):
+        for next_url, expected in [
+            ("/logs/?q=a&level=INFO", "/logs/?q=a&level=INFO"),
+            ("", "/"),
+            ("https://evil.example.org/", "/"),
+            ("//evil.example.org/", "/"),
+            ("/\\evil.example.org/", "/"),
+        ]:
+            with self.subTest(next_url):
+                response = self.client.post(
+                    "/login/", {"username": _TEST_ADMIN_USERNAME, "password": "admin", "next": next_url}
+                )
+                self.assertEqual(response.status_code, 302)
+                self.assertEqual(response.url, expected)
 
     def test_synced_user_can_then_log_into_django_admin_directly(self):
         self.client.post("/login/", {"username": _TEST_ADMIN_USERNAME, "password": "admin"})

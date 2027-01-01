@@ -10,10 +10,11 @@ from django.conf import settings
 from django.contrib.auth import login as auth_login
 from django.contrib.auth.hashers import check_password
 from django.contrib.auth.models import User
-from django.http import Http404, JsonResponse
+from django.http import Http404, HttpResponseRedirect, JsonResponse
 from django.shortcuts import redirect, render
 from django.urls import get_script_prefix, reverse
 from django.utils import timezone
+from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
 from pyobs_auth.settings import keycloak_configured
 
@@ -22,6 +23,13 @@ from pyobs_web_admin.authentication import emergency
 from pyobs_web_admin.authentication.backends import BACKEND, password_login_enabled
 
 # ── Auth ──────────────────────────────────────────────────────────────────────
+
+def _is_local_url(request, url: str | None) -> bool:
+    """Whether a redirect target from the browser stays on this host."""
+    return bool(url) and url_has_allowed_host_and_scheme(
+        url, allowed_hosts={request.get_host()}, require_https=request.is_secure()
+    )
+
 
 def login_view(request):
     error = False
@@ -50,7 +58,8 @@ def login_view(request):
                 },
             )
             auth_login(request, admin_user, backend=BACKEND)
-            return redirect(request.POST.get("next") or reverse("dashboard"))
+            next_url = request.POST.get("next")
+            return HttpResponseRedirect(next_url if _is_local_url(request, next_url) else reverse("dashboard"))
         error = True
     return render(request, "registration/login.html", {
         "error": error,
@@ -101,8 +110,10 @@ def set_host(request, name: str):
         request.session["active_host"] = name
     next_url = request.GET.get("next")
     active = request.session.get("active_host", "localhost")
-    if next_url and next_url.startswith("/") and _module_page_exists_for_host(next_url, active):
-        return redirect(next_url)
+    # startswith("/") alone also accepts "//other-host/"
+    if (_is_local_url(request, next_url) and next_url.startswith("/")
+            and _module_page_exists_for_host(next_url, active)):
+        return HttpResponseRedirect(next_url)
     return redirect("dashboard")
 
 
