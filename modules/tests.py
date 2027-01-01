@@ -6125,6 +6125,24 @@ class JournalFilesTests(unittest.TestCase):
         self.assertEqual(self._files(), [self.DAY, self.WEEK])
         self.assertIn("30 h", lines[0])
 
+    def test_oldest_line_says_which_files_are_needed(self):
+        """Little was logged: the lines go back further than a week, but not all files are needed for that."""
+        self._answer([500, 2, 1], [90, 2, 1])
+        lines = services.get_logs("camera", lines=3)
+        self.assertEqual(self._files(), [self.DAY, self.WEEK])
+        self.assertIn("90 h", lines[0])
+
+    def test_no_second_read_if_it_would_be_the_same_files(self):
+        """The oldest line is from before the window, but no other file was written to since."""
+        self._answer([26, 2, 1])
+        self.assertEqual(len(services.get_logs("camera", lines=3)), 3)
+        self.assertEqual(self._files(), [self.DAY])
+
+    def test_all_files_if_the_oldest_line_needs_them(self):
+        self._answer([2000, 2, 1], [950, 2, 1])
+        self.assertIn("950 h", services.get_logs("camera", lines=3)[0])
+        self.assertEqual(self._files(), [self.DAY, None])
+
     def test_page_back_looks_before_the_cursor(self):
         self._answer([95, 94, 93])
         services.get_logs("camera", lines=3, before=self.NOW - timedelta(hours=90))

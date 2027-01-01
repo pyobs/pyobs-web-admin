@@ -1993,9 +1993,19 @@ def _read_journal(args: list[str], lines: int | None = None, since: datetime | N
             entries = read(files)
             if entries is None:
                 break
-            # Full, and nothing from before `start`: the files left out can't have newer lines.
-            if len(entries) >= lines and min(int(e["__REALTIME_TIMESTAMP"]) for e in entries) >= start.timestamp() * 1_000_000:
+            if len(entries) < lines:
+                continue
+            # Enough lines, but where little is logged they can go back further than `start`, as a file covers weeks then. The
+            # files left out may have newer ones than these, but none that matter if last written to before the oldest.
+            oldest = datetime.fromtimestamp(min(int(e["__REALTIME_TIMESTAMP"]) for e in entries) / 1_000_000, tz=UTC)
+            needed = _journal_files_since(oldest)
+            if oldest >= start or needed == files:
                 return entries
+            if needed:
+                entries = read(needed)
+                if entries is not None:
+                    return entries
+            break
     return _journalctl_json(args, check=check)
 
 
